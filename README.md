@@ -141,6 +141,13 @@ Documentation is available at https://kiro.dev/docs/powers/
 
 ---
 
+### google-drive
+**Google Drive** - Search, read, create, and manage files and folders in Google Drive directly from your Kiro AI assistant. Access Google Docs, Sheets, text files, and Drive directories with fine-grained permissions and search capabilities.
+
+**MCP Servers:** google-drive (npx @modelcontextprotocol/server-gdrive)
+
+---
+
 ### kiro-support
 **Kiro Support** - File and manage AWS Support cases for Kiro issues directly from the IDE. Collects diagnostics and verifies Support API access first, with a ready-to-send admin request when permissions are missing.
 
