@@ -23,9 +23,9 @@ Documentation is available at https://kiro.dev/docs/powers/
 ---
 
 ### aws-amplify
-**Build full-stack apps with AWS Amplify Gen2** - Build and extend full-stack applications with AWS Amplify Gen 2 using type-safe TypeScript, guided workflows, and best practices. Covers authentication, data models, storage, serverless functions, AI/ML integration, and deployment to sandbox and production.
+**AWS Amplify** - Deploy and host websites and web apps on AWS with AWS Amplify Gen 3: environments, Git and pull request deploys, rollback, custom domains, logs, the firewall, and a backend with managed Postgres, sign-in and row level security. Projects on Amplify Gen 2 get Gen 2 guidance.
 
-**MCP Servers:** aws-mcp
+**MCP Servers:** None (Knowledge Base Power)
 
 ---
 
