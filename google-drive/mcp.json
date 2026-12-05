@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "google-drive": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-gdrive"],
+      "disabled": false,
+      "autoApprove": [
+        "search_files",
+        "read_file",
+        "list_files",
+        "get_file_metadata"
+      ]
+    }
+  }
+}
