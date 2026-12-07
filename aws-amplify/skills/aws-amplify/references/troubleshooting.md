@@ -23,6 +23,7 @@ Defaults and names that agents most often get wrong. Check these first when a co
 | A deployment stuck in progress or cancelled; pushes or PRs that deploy nothing; one commit built twice; an environment URL that serves another branch; production using preview's resources | [troubleshooting-deploy-state.md](troubleshooting-deploy-state.md): Deployment State Issues; Preview Not Deploying; Same Commit Built Twice; Environment URL Serves Another Branch; Production Using Wrong Resources |
 | An error message from a command (credentials, app names, deployment ids, quotas, roles) or from `integration connect` | [troubleshooting-errors.md](troubleshooting-errors.md): Common Error Messages; Integration Connect Errors |
 | An error from connecting a repository or setting an environment's tracked branches and deploy triggers | [troubleshooting-git.md](troubleshooting-git.md) |
+| A deploy from CI refused with `not authorized to perform: amplifygen3:<action>`, or the IAM role a GitHub Actions workflow assumes | [deployment-ci-role.md](deployment-ci-role.md): Trust policy; Permissions policy |
 | A deployed backend (Postgres, sign-in, Data API) | `backend-troubleshooting-<name>.md`: [backend-overview.md](backend-overview.md) names each |
 
 ## CLI Not Available
@@ -47,7 +48,7 @@ If a command fails on an unrecognized flag, check `aws amplifygen3 <subcommand> 
 When an issue is not caused by the user's code, offer to report it after a reasonable recovery attempt (retry once for a transient error, check this skill for misuse), as a GitHub issue in the repository that ships the part with the bug. Do not block the user's work on it.
 
 - **The `aws amplifygen3` commands and the service:** [aws/aws-cli](https://github.com/aws/aws-cli). Follow its [AGENTS.md](https://github.com/aws/aws-cli/blob/v2/AGENTS.md), "Issues and PRs", and use the Bug Report template; start the title with the command.
-- **The client SDK and the framework adapters (`@aws-amplifygen3/*`):** [aws-amplifygen3/amplifygen3](https://github.com/aws-amplifygen3/amplifygen3). Follow its [AGENTS.md](https://github.com/aws-amplifygen3/amplifygen3/blob/main/AGENTS.md).
+- **The client SDK and the framework adapters (`@aws-amplifygen3/*`):** [aws-amplifygen3/amplifygen3](https://github.com/aws-amplifygen3/amplifygen3). Use its [bug report template](https://github.com/aws-amplifygen3/amplifygen3/issues/new?template=bug_report.md): the package, the framework and their versions, and the build output from the new sample (below).
 - **This skill:** [kirodotdev/powers](https://github.com/kirodotdev/powers); the title is "aws-amplify: (short issue description)", `aws-amplify` being the power that ships this skill.
 - **A failure that needs the account's ARNs or resources to investigate:** AWS Support (a technical support case), never a public issue. The free Basic support plan can't open one; without a paid plan, the issue built from a new sample is the report, with the Region and the time but no IDs.
 - **A security issue:** never a public issue. Use [AWS vulnerability reporting](https://aws.amazon.com/security/vulnerability-reporting/).

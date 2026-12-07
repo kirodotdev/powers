@@ -8,10 +8,17 @@ Check `npx ampx --version`, `aws sts get-caller-identity`, Node.js `^18.19.0 || 
 
 ```bash
   # 1. App. --repository takes the repository's URL, https://github.com/<user>/<repo>
-APP_ID=$(aws amplify create-app --name my-app --repository "https://github.com/<user>/<repo>" \
-  --access-token "$(gh auth token)" --query 'app.appId' --output text)
+  # --platform WEB_COMPUTE for server-side rendering (Next.js SSR); WEB for a static site.
+  # First the user installs the Amplify GitHub App on the repository's account, selecting the repository
+  # (https://github.com/apps/aws-amplify-<region>/installations/new), and creates a personal access token
+  # with the admin:repo_hook scope. The token comes from a file outside the project, never the command line:
+  # the user saves it to ~/.amplify-gh-token (mode 600, no trailing newline); you never see it.
+APP_ID=$(aws amplify create-app --name my-app --platform WEB_COMPUTE \
+  --repository "https://github.com/<user>/<repo>" \
+  --access-token file://"$HOME/.amplify-gh-token" --query 'app.appId' --output text)
+rm -f "$HOME/.amplify-gh-token"
 
-  # 2. IAM service role: all three steps required, else deploys fail with AccessDeniedException
+  # 2. IAM service role (IAM resources: after the user's yes): all three steps required, else deploys fail with AccessDeniedException
 ROLE_NAME="AmplifyBackendRole-${APP_ID}"
 ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
 APP_ARN=$(aws amplify get-app --app-id "$APP_ID" --query 'app.appArn' --output text)
@@ -26,7 +33,8 @@ aws iam create-role --role-name "$ROLE_NAME" --assume-role-policy-document "$(jq
   # lets the CDK assume its deploy role. The CDK execution role creates the backend's resources, and it has
   # AdministratorAccess by default. To narrow that, bootstrap with a narrower policy and a permissions boundary
   # (cdk bootstrap --cloudformation-execution-policies <arn> --custom-permissions-boundary <name>): it applies
-  # to every CDK app in the account and Region, so check their deploys. Attach this policy to this role only.
+  # to every CDK app in the account and Region, so check their deploys. Attach it only to the role that deploys
+  # the backend: this one, or the CI role of gen2.md's "With Gen 3 hosting".
 aws iam attach-role-policy --role-name "$ROLE_NAME" \
   --policy-arn arn:aws:iam::aws:policy/service-role/AmplifyBackendDeployFullAccess
 ROLE_ARN=$(aws iam get-role --role-name "$ROLE_NAME" --query 'Role.Arn' --output text)
@@ -83,4 +91,4 @@ aws amplify get-domain-association --app-id "$APP_ID" --domain-name example.com 
 ```
 
 - Custom domains: Amplify provisions the SSL certificate; you MUST add the CNAME records it returns to DNS for verification.
-- Rollback: `git revert HEAD --no-edit && git push origin main` (the push triggers a build), or `aws amplify start-job ... --job-type RELEASE`.
+- Rollback: `git revert --no-edit <bad-commit> && git push origin main` (add `-m 1` when it is a merge commit, as on a repository that merges PRs; the push triggers a build; production after the user's yes). That build also deploys the backend from the reverted code: a model or resource the bad commit added is deleted, with its data, unless deletion protection or a retain removal policy keeps it, so say so first. With auto-build off, run `aws amplify start-job ... --job-type RELEASE` after the push: on its own it rebuilds the branch's latest commit, the one being rolled back.

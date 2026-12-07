@@ -2,6 +2,11 @@
 
 Every Amplify Gen 3 app is served on a default `amplify.app` domain; a custom domain maps a name you own onto one environment. This covers both, the DNS modes, verification, redirects, and moving a domain between environments.
 
+## Contents
+
+- [The default `amplify.app` domain](#the-default-amplifyapp-domain)
+- [Custom domains](#custom-domains): [adding](#adding-a-domain), [DNS modes](#dns-modes), [verifying and the certificate](#verifying-and-the-certificate), [redirects](#redirects), [moving between environments](#moving-a-domain-between-environments), [listing and removing](#listing-and-removing)
+
 ## The default `amplify.app` domain
 
 Every app gets a default domain the moment it is created — the user sets nothing up, and it cannot be removed or renamed. Each environment and each deployment is reachable on its own `amplify.app` URL:
@@ -80,6 +85,8 @@ aws amplifygen3 domain add acme.com --redirect-to www.acme.com
 A redirect domain has no environment: `--redirect-to` and `-e` cannot be combined. It returns an HTTP redirect to the target for every request (301 unless `--status-code` says otherwise) and does not serve the app's content itself. `domain edit <domain> --no-redirect -e <env>` turns a redirect back into a domain that serves an environment.
 
 ### Moving a domain between environments
+
+Moving a domain off `production` changes what its users see: wait for the user's yes.
 
 ```bash
 aws amplifygen3 domain edit www.acme.com -e staging

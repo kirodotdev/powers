@@ -1,6 +1,6 @@
 # Amplify Gen 2
 
-This is the Gen 2 guide: on a Gen 2 project use only the Gen 2 commands and APIs in it and in the files it names (`npx ampx`, `aws amplify`, and `define*` resources under `amplify/`). Find the task in the table and read the files it names in one step.
+This is the Gen 2 guide: on a Gen 2 project use only the Gen 2 commands and APIs in it and in the files it names (`npx ampx`, `aws amplify`, and `define*` resources under `amplify/`), except a Gen 2 backend under Gen 3 hosting ([With Gen 3 hosting](#with-gen-3-hosting)). Find the task in the table and read the files it names in one step.
 
 | Task | File |
 |---|---|
@@ -40,11 +40,21 @@ By platform: Flutter, Swift and Android in `gen2-scaffolding.md`, `gen2-frontend
 
 ## Pitfalls
 
-Pre-flight checklist for every task; each fails silently or late. Each file in the table opens with its own common mistakes.
+Pre-flight checklist for every task; skipping any of these fails silently or late. Each file in the table opens with its own common mistakes.
 
-- Setup: no `--once` in agent/CI (hangs); `npm run dev` before `amplify_outputs.json` exists; no `npm create amplify@latest -y` after a framework scaffold (the most common miss); configure in the wrong file or without the outputs import.
-- Backend: resource not in `defineBackend()`.
-- Deploy: committed `amplify_outputs.json`; hardcoded or echoed secrets.
+- Setup: use `--once` in agent/CI (without it the sandbox keeps watching); run `npm run dev` only after `amplify_outputs.json` exists; run `npm create amplify@latest -y` after a framework scaffold (the most common miss); configure in the right file, with the outputs import.
+- Backend: add every resource to `defineBackend()`.
+- Deploy: never commit `amplify_outputs.json`; never hardcode or echo secrets.
+
+## With Gen 3 hosting
+
+An app can keep its Gen 2 backend and host its frontend on Gen 3 ([User Guide](https://docs.aws.amazon.com/amplify/latest/userguide/build-with-amplifygen3-amplify-gen2-backend.html)). The project has `amplify.jsonc` beside `amplify/backend.ts`. Gen 3 builds and serves the frontend; the backend still deploys with `ampx`, from CI, tied to its Gen 2 app ID and branch. It needs a Gen 2 app with at least one branch: an existing one, or a new one with no repository (after the user's yes: `aws amplify create-app --name <name>`, then `aws amplify create-branch --app-id <gen2-app-id> --branch-name main`).
+
+1. **Deploy the backend from CI, first:** `npx ampx pipeline-deploy --branch <branch> --app-id <gen2-app-id>`. The CI role carries the AWS managed policy `AmplifyBackendDeployFullAccess` and the deploy permissions in [deployment-ci-role.md](deployment-ci-role.md); the Gen 3 environment's role never carries that policy.
+2. **Point each Gen 3 environment at its Gen 2 branch:** `aws amplifygen3 var set AMPLIFY_APP_ID <gen2-app-id> --env <env>` and `aws amplifygen3 var set AMPLIFY_BRANCH <branch> --env <env>`, plain variables (a new one's scope, `ALL`, reaches the build).
+3. **Generate the outputs in the Gen 3 build:** start `deploy.build` with `npx ampx generate outputs --app-id $AMPLIFY_APP_ID --branch $AMPLIFY_BRANCH &&`, followed by the app's own build. It reads the backend with the environment's role (the one the CLI creates can); if it fails with an access error, that role needs read access to the backend. The app loads `amplify_outputs.json` with `Amplify.configure` ([gen2-frontend-config.md](gen2-frontend-config.md)).
+4. **One job, backend first:** run `ampx pipeline-deploy`, then `aws amplifygen3 deploy --env <env>`, in the same CI job, so the build never reads a backend that is still deploying. With `--prebuilt` there is no Gen 3 build: run `ampx generate outputs` in the job, before the app's build.
+5. **Pull requests:** a workflow that runs a pull request's code with this role can deploy the backend, and through it create any resource. Run it only behind a GitHub environment that needs approval: the job names that `environment:`, so its token's `sub` is `repo:<owner>/<repo>:environment:<name>`, and the role's trust policy lists that value too ([deployment-ci-role.md](deployment-ci-role.md)). Never list `repo:<owner>/<repo>:pull_request`, which any pull request job of the repository can present.
 
 ## Links
 

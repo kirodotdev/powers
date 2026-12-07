@@ -44,15 +44,11 @@ import { preSignUp } from './pre-sign-up/resource';   // defineFunction({ name: 
 import { postConfirmation } from './post-confirmation/resource';
 export const auth = defineAuth({
   loginWith: { email: true },
-  triggers: {
-    preSignUp, postConfirmation,
-    // also: preAuthentication, postAuthentication, createAuthChallenge, defineAuthChallenge,
-    // verifyAuthChallengeResponse, preTokenGeneration, customMessage, userMigration
-  },
+  triggers: { preSignUp, postConfirmation }, // also: preAuthentication, postAuthentication, createAuthChallenge, defineAuthChallenge, verifyAuthChallengeResponse, preTokenGeneration, customMessage, userMigration
 });
 ```
 
-A trigger that writes `defineData` records goes through the data API: `a.schema({...}).authorization(allow => [allow.resource(postConfirmation)])`, then the data client in the handler. If the deploy reports a circular dependency between the auth, data and function stacks, set `resourceGroupName: 'auth'` in the trigger's `defineFunction`.
+A trigger that writes `defineData` records goes through the data API: `a.schema({...}).authorization(allow => [allow.resource(postConfirmation)])`, then the data client in the handler. Give the model an owner field (`UserProfile: a.model({ email: a.string(), profileOwner: a.string() }).authorization(allow => [allow.ownerDefinedIn('profileOwner')])`) and set it, or the user's own `UserProfile.list()` returns nothing. If the deploy reports a circular dependency between the auth, data and function stacks, set `resourceGroupName: 'auth'` in the trigger's `defineFunction`.
 
 ```typescript
 // amplify/auth/post-confirmation/handler.ts
@@ -66,7 +62,8 @@ const { resourceConfig, libraryOptions } = await getAmplifyDataClientConfig(env)
 Amplify.configure(resourceConfig, libraryOptions);
 const client = generateClient<Schema>();
 export const handler: PostConfirmationTriggerHandler = async (event) => {
-  await client.models.UserProfile.create({ email: event.request.userAttributes.email });
+  const { email, sub } = event.request.userAttributes;
+  await client.models.UserProfile.create({ email, profileOwner: `${sub}::${event.userName}` });
   return event;
 };
 ```
@@ -89,8 +86,11 @@ export const data = defineData({
     apiKeyAuthorizationMode: { expiresInDays: 7 }, // optional extra mode
   },
 });
+```
 
-// backend.ts: disable guest access
+Only when no data rule uses `allow.guest()` and no storage path uses `allow.guest`, turn guest access off in `backend.ts`:
+
+```typescript
 const { cfnIdentityPool } = backend.auth.resources.cfnResources;
 cfnIdentityPool.allowUnauthenticatedIdentities = false;
 ```

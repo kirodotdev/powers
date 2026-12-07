@@ -21,7 +21,7 @@ Every Amplify Gen 3 app is protected by a managed **Secured by default** firewal
 | Layer 3 and Layer 4 (network and transport layer) DDoS protection | Always on, built into the CDN |
 | AWS WAF Web ACL with three AWS managed rule groups | `AWSManagedRulesKnownBadInputsRuleSet`, `AWSManagedRulesAmazonIpReputationList`, `AWSManagedRulesCommonRuleSet` (the core rule set) |
 | Credential hashing | `authorization`, `cookie`, `x-api-key`, `apikey` and `x-amplifygen3-session` headers are one-way hashed in firewall logs, sampled requests and rule match details |
-| Query string redaction | The query string is replaced with `REDACTED` in firewall logs, sampled requests and rule match details, so reset tokens, OAuth codes and presigned URL signatures are not stored. The firewall still inspects the real query string, and the app still gets it. To follow one request across logs, use its CloudFront request ID. |
+| Query string redaction | The query string is replaced with `REDACTED` in firewall logs and rule match details (a sampled request carries only the URI path), so reset tokens, OAuth codes and presigned URL signatures are not stored. The firewall still inspects the real query string, and the app still gets it. To follow one request across logs, use its CloudFront request ID. |
 | Firewall logs | Per-request decisions through `logs get --log-type firewall`, once a sampling rate is set (see [Seeing what the firewall is doing](#seeing-what-the-firewall-is-doing)) |
 
 Not included in the managed firewall: Bot Control, Fraud Control (account takeover and account creation), the SQL database rule group (`AWSManagedRulesSQLiRuleSet`), other managed rule groups, CAPTCHA or challenge, geographic or IP rules, and custom responses. These come only with a custom Web ACL on a paid plan ([Plan requirements](#plan-requirements)). The managed rule set cannot be edited, tuned or turned off.
@@ -154,7 +154,7 @@ The CLI has no flag for an IP allowlist, an IP denylist or a geographic rule, an
 
 | The user wants | Rule to write |
 |---|---|
-| Only some IPs can reach the app | An IP set (`aws wafv2 create-ip-set --scope CLOUDFRONT --region us-east-1`) and a rule with `Action: Block` whose statement is a `NotStatement` around an `IPSetReferenceStatement` to it, with the Web ACL's default action left `Allow`. Do not use `Action: Allow` on the IP set rule: Allow ends evaluation, so allowed IPs would skip the managed rule groups |
+| Only some IPs can reach the app | An IP set (`aws wafv2 create-ip-set --scope CLOUDFRONT --region us-east-1`, after the user's yes) and a rule with `Action: Block` whose statement is a `NotStatement` around an `IPSetReferenceStatement` to it, with the Web ACL's default action left `Allow`. Do not use `Action: Allow` on the IP set rule: Allow ends evaluation, so allowed IPs would skip the managed rule groups |
 | Block some IPs | An `IPSetReferenceStatement` to the IP set with `Action: Block`, with no `NotStatement`, and the Web ACL's default action `Allow`. Do not reuse the allowlist rule above: its `NotStatement` would block every IP except the ones in the set |
 | Allow or block countries | A `GeoMatchStatement` with `CountryCodes` |
 
@@ -172,7 +172,7 @@ A `REGIONAL`-scope Web ACL, or one in the app's region, cannot be associated and
 
 ### Create, associate, verify
 
-First write the rules file. `rules.json` is one you author — a JSON array with one object per rule (managed rule groups, IP or geographic match, and so on). Write each rule from the AWS WAF references (see "Configuring the rules (AWS WAF references)" below for the JSON of every rule type), and keep the three rule groups the managed firewall runs (`AWSManagedRulesCommonRuleSet`, `AWSManagedRulesKnownBadInputsRuleSet`, `AWSManagedRulesAmazonIpReputationList`) blocking with `"OverrideAction": { "None": {} }`, with the managed firewall's rule-level Count on `SizeRestrictions_BODY` (else every request body over 8 KB gets a 403), so the app stays protected while you tune; start only the groups you add in Count mode (`"OverrideAction": { "Count": {} }`). A minimal `rules.json` with one of the three:
+First write the rules file. `rules.json` is one you author — a JSON array with one object per rule (managed rule groups, IP or geographic match, and so on). Write each rule from the AWS WAF Developer Guide (see "Configuring the rules (AWS WAF references)" below), and keep the three rule groups the managed firewall runs (`AWSManagedRulesCommonRuleSet`, `AWSManagedRulesKnownBadInputsRuleSet`, `AWSManagedRulesAmazonIpReputationList`) blocking with `"OverrideAction": { "None": {} }`, with the managed firewall's rule-level Count on `SizeRestrictions_BODY` (else every request body over 8 KB gets a 403), so the app stays protected while you tune; start only the groups you add in Count mode (`"OverrideAction": { "Count": {} }`). A minimal `rules.json` with the three:
 
 ```json
 [
@@ -191,6 +191,20 @@ First write the rules file. `rules.json` is one you author — a JSON array with
       "CloudWatchMetricsEnabled": true,
       "MetricName": "CommonRuleSet"
     }
+  },
+  {
+    "Name": "KnownBadInputs",
+    "Priority": 1,
+    "OverrideAction": { "None": {} },
+    "Statement": { "ManagedRuleGroupStatement": { "VendorName": "AWS", "Name": "AWSManagedRulesKnownBadInputsRuleSet" } },
+    "VisibilityConfig": { "SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "KnownBadInputs" }
+  },
+  {
+    "Name": "IpReputation",
+    "Priority": 2,
+    "OverrideAction": { "None": {} },
+    "Statement": { "ManagedRuleGroupStatement": { "VendorName": "AWS", "Name": "AWSManagedRulesAmazonIpReputationList" } },
+    "VisibilityConfig": { "SampledRequestsEnabled": true, "CloudWatchMetricsEnabled": true, "MetricName": "IpReputation" }
   }
 ]
 ```
@@ -198,11 +212,15 @@ First write the rules file. `rules.json` is one you author — a JSON array with
 Then create the Web ACL, associate it, and verify:
 
 ```bash
-# 1. Create the Web ACL yourself (CLOUDFRONT scope, us-east-1), passing the rules file you wrote.
+# 1. Create the Web ACL yourself (CLOUDFRONT scope, us-east-1), passing the rules file you wrote
+#    (a billable resource: after the user's yes). Its data protection hashes the credential headers in its
+#    logs and sampled requests, and replaces the query string with REDACTED in its logs, as the managed
+#    firewall does (a sampled request carries only the URI path).
 aws wafv2 create-web-acl --scope CLOUDFRONT --region us-east-1 \
   --name my-app-waf --default-action Allow={} \
   --visibility-config SampledRequestsEnabled=true,CloudWatchMetricsEnabled=true,MetricName=my-app-waf \
-  --rules file://rules.json
+  --rules file://rules.json \
+  --data-protection-config '{"DataProtections": [{"Field": {"FieldType": "SINGLE_HEADER", "FieldKeys": ["authorization", "cookie", "x-api-key", "apikey", "x-amplifygen3-session"]}, "Action": "HASH"}, {"Field": {"FieldType": "QUERY_STRING"}, "Action": "SUBSTITUTION"}]}'
 
 # 2. Associate it with the app. Take the ARN from the create output.
 aws amplifygen3 app edit --firewall-web-acl arn:aws:wafv2:us-east-1:123456789012:global/webacl/my-app-waf/abc123
@@ -228,7 +246,9 @@ To reuse an existing Web ACL instead of creating one, check four things first, s
 - **Not already attached to another app.** A Web ACL maps to at most one Amplify Gen 3 app; it cannot be shared or reused across apps. If it already protects another app, the associate is rejected — use a Web ACL that is free, or create one. `aws wafv2 get-permission-policy --resource-arn <web-acl-arn>` shows which app, if any, it already grants.
 - **Fits your plan.** Its rules must stay within the plan's per-Web-ACL rule budget and use only capabilities your plan includes — Bot Control, Fraud Control, advanced DDoS, and regex / JS-challenge rules each need a higher paid plan, and a custom firewall needs a paid plan at all. If the Web ACL uses a capability your plan does not include, remove that rule or move to a higher plan first.
 
-When all four hold, attach and verify it the same way as a new Web ACL: `aws amplifygen3 app edit --firewall-web-acl <arn>`, then `aws amplifygen3 app get`.
+One more check, which the association does not make: its data protection (`--query WebACL.DataProtectionConfig` on that `get-web-acl`). With none, or with one that leaves out a header or the query string that step 1 protects, its logs and sampled requests can show those values in clear text: after the user's yes, set a `--data-protection-config` with step 1's entries and the ones it already has, with `aws wafv2 update-web-acl`. That call replaces the whole Web ACL, so pass its current `--default-action`, `--visibility-config`, `--rules` and every other setting to keep, as `get-web-acl` shows them, with its `LockToken`.
+
+When all four hold and its data protection covers step 1's headers and query string, attach and verify it the same way as a new Web ACL: `aws amplifygen3 app edit --firewall-web-acl <arn>`, then `aws amplifygen3 app get`.
 
 ### What a successful response means
 
@@ -247,7 +267,7 @@ Request visibility depends on which firewall is active.
 | Firewall | How to inspect requests |
 |---|---|
 | Managed (Secured by default) | `aws amplifygen3 logs get --log-type firewall` — each request's `ALLOW` or `BLOCK` and the rule that decided it; rules that only counted are under `ruleGroupList[].nonTerminatingMatchingRules`. Per environment (`-e <env>`), like access logs; `-d` only picks that deployment's environment. Delivery is off until you set a firewall-log sampling rate (see below). |
-| Custom (your Web ACL) | **Its own AWS WAF logs, once its logging is on; with logging off, WAF `GetSampledRequests`.** AWS WAF writes them to a CloudWatch Logs log group in your account whose name starts with `aws-waf-logs-`, in `us-east-1`. Turn it on from the Amplify Gen 3 console's Security page, or with `aws logs create-log-group --region us-east-1 --log-group-name aws-waf-logs-<name> --kms-key-id <key-arn>` (a KMS key whose policy lets CloudWatch Logs use it) and `aws logs put-retention-policy --region us-east-1 --log-group-name aws-waf-logs-<name> --retention-in-days <days>`, then `aws wafv2 put-logging-configuration --region us-east-1 --logging-configuration '{"ResourceArn": "<web-acl-arn>", "LogDestinationConfigs": ["<log-group-arn>"], "RedactedFields": [{"SingleHeader": {"Name": "authorization"}}, {"SingleHeader": {"Name": "cookie"}}, {"SingleHeader": {"Name": "x-amplifygen3-session"}}]}'`. Unlike the managed firewall's logs, these hash nothing: redact every header that carries a credential (add `apikey` and `x-api-key` when requests send them). CloudWatch Logs charges apply. `logs get` does not read that group: use `aws logs filter-log-events --region us-east-1 --log-group-name aws-waf-logs-<name>`. With logging off, use WAF `GetSampledRequests` in the AWS WAF console: a weighted sample from at most the last 3 hours, not a complete record. |
+| Custom (your Web ACL) | **Its own AWS WAF logs, once its logging is on; with logging off, WAF `GetSampledRequests`.** AWS WAF writes them to a CloudWatch Logs log group in your account whose name starts with `aws-waf-logs-`, in `us-east-1`. Turn it on from the Amplify Gen 3 console's Security page, or with `aws logs create-log-group --region us-east-1 --log-group-name aws-waf-logs-<name> --kms-key-id <key-arn>` (a KMS key whose policy lets CloudWatch Logs use it) and `aws logs put-retention-policy --region us-east-1 --log-group-name aws-waf-logs-<name> --retention-in-days <days>`, then `aws wafv2 put-logging-configuration --region us-east-1 --logging-configuration '{"ResourceArn": "<web-acl-arn>", "LogDestinationConfigs": ["<log-group-arn>"], "RedactedFields": [{"SingleHeader": {"Name": "authorization"}}, {"SingleHeader": {"Name": "cookie"}}, {"SingleHeader": {"Name": "x-amplifygen3-session"}}, {"QueryString": {}}]}'`. The Web ACL's data protection (step 1 above) covers these logs and `GetSampledRequests`; `RedactedFields` covers only the logs, so a Web ACL without data protection shows the credential headers in clear text in its sampled requests. Redact every header that carries a credential (add `apikey` and `x-api-key` when requests send them), and the query string, which carries reset tokens, OAuth codes and presigned URL signatures. CloudWatch Logs charges apply. `logs get` does not read that group: use `aws logs filter-log-events --region us-east-1 --log-group-name aws-waf-logs-<name>`. With logging off, use WAF `GetSampledRequests` in the AWS WAF console: a weighted sample from at most the last 3 hours, not a complete record. Never quote a credential header, a cookie or a query string from a sampled request or a log line in an answer: redact it, as for any log you share. |
 
 **Managed firewall log delivery is off until you enable it.** CloudWatch firewall-log delivery starts only once a sampling rate is set, so `logs get --log-type firewall` finds no logs on an app that never enabled it, and says so: `No firewall logs exist for environment '<env>'. Their delivery to CloudWatch is off (...)`, with the `logs-config edit` command that turns it on. Turn it on, then read:
 
@@ -304,25 +324,25 @@ This order is required here: counting before enforcing is the only safe way to f
 
 ## Configuring the rules (AWS WAF references)
 
-This skill covers what is specific to an Amplify Gen 3 app: the Web ACL is `CLOUDFRONT` scope in `us-east-1`, backend traffic goes to hosts that end in `.backend.amplify.app`, managed rule groups you add start in Count mode, capabilities are plan-gated, and an associate/disassociate is accepted first and propagated in the background. For the mechanics of building each rule type, use the `waf` skill — its `SKILL.md` routes each task to a self-contained procedure in `references/`:
+This skill covers what is specific to an Amplify Gen 3 app: the Web ACL is `CLOUDFRONT` scope in `us-east-1`, backend traffic goes to hosts that end in `.backend.amplify.app`, managed rule groups you add start in Count mode, capabilities are plan-gated, and an associate/disassociate is accepted first and propagated in the background. For each rule type, see the AWS WAF Developer Guide:
 
-| To configure | Reference |
+| To configure | AWS WAF Developer Guide |
 |---|---|
-| Create a Web ACL and associate it with a resource | `creating-a-web-acl-and-associating-it-with-a-resource.md` |
-| Add AWS Managed Rules and tune them in Count mode | `adding-managed-rules-and-tuning-with-count-mode.md` |
-| IP allow/deny lists and geographic match rules | `using-ip-sets-and-geographic-match-rules.md` |
-| Recover the real client IP behind a CDN or proxy in front of another origin. Not needed here: the Web ACL is on the app's own CloudFront distribution and already sees the viewer IP, so IP rules match that. Never match an IP rule on `X-Forwarded-For` or another header, which the client can set | `recovering-the-real-client-ip-behind-a-cdn.md` |
-| Strip inbound WAF headers before trusting them | `stripping-inbound-waf-headers-before-trusting-them.md` |
-| Set up logging and request sampling | `setting-up-logging-and-request-sampling.md` |
-| Bot Control, and turning its labels into a confidence signal | `protecting-against-bots-with-bot-control.md`, `turning-bot-control-labels-into-a-confidence-signal.md` |
-| Protect logins and sign-ups (fraud / account-takeover control) | `protecting-logins-and-signups-with-fraud-control.md` |
-| See and manage AI-crawler traffic | `seeing-and-managing-ai-crawler-traffic.md` |
-| Forward signals with dynamic label interpolation, and act on them | `forwarding-signals-with-dynamic-label-interpolation.md`, `adaptive-mitigation-playbook-for-forwarded-signals.md` |
+| Create a Web ACL and associate it with a resource | [Creating a web ACL](https://docs.aws.amazon.com/waf/latest/developerguide/web-acl-creating.html), [Associating](https://docs.aws.amazon.com/waf/latest/developerguide/web-acl-associating-aws-resource.html) |
+| Add AWS Managed Rules and tune them in Count mode | [Managed rule groups](https://docs.aws.amazon.com/waf/latest/developerguide/aws-managed-rule-groups.html), [Testing and tuning](https://docs.aws.amazon.com/waf/latest/developerguide/web-acl-testing.html) |
+| IP allow/deny lists and geographic match rules | [IP sets](https://docs.aws.amazon.com/waf/latest/developerguide/waf-ip-set-managing.html), [Geographic match](https://docs.aws.amazon.com/waf/latest/developerguide/waf-rule-statement-type-geo-match.html) |
+| The client IP | Not needed here: the Web ACL is on the app's own CloudFront distribution and already sees the viewer IP, so IP rules match that. Never match an IP rule on `X-Forwarded-For` or another header, which the client can set |
+| Set up logging and request sampling | [Logging web ACL traffic](https://docs.aws.amazon.com/waf/latest/developerguide/logging.html) |
+| Bot Control | [Bot Control](https://docs.aws.amazon.com/waf/latest/developerguide/waf-bot-control.html), [Label match rules](https://docs.aws.amazon.com/waf/latest/developerguide/waf-rule-label-match.html) |
+| Protect logins and sign-ups (fraud / account-takeover control) | [Account takeover prevention](https://docs.aws.amazon.com/waf/latest/developerguide/waf-atp.html), [Account creation fraud prevention](https://docs.aws.amazon.com/waf/latest/developerguide/waf-acfp.html) |
+| See and manage AI-crawler traffic | [Bot Control rule group, `CategoryAI`](https://docs.aws.amazon.com/waf/latest/developerguide/aws-managed-rule-groups-bot.html) |
+
+If a `waf` skill is available (the AWS MCP Server serves one), it has a step-by-step procedure for each of these; this file and the guide above are enough without it.
 
 When following these, keep the Amplify Gen 3 constraints above:
 
 - Credential stuffing and fake-account creation are account-based abuse — use Fraud Control (account-takeover and account-creation protection).
-- Bot Control's Common set catches only self-identifying bots and known-bad IPs; a login, checkout, or other high-value endpoint facing evasive bots needs Targeted. Whenever a bot signal or the client IP is forwarded to the origin, add the inbound-header-stripping rule so it cannot be spoofed.
-- The three groups the managed firewall runs stay at `OverrideAction: None` (with `SizeRestrictions_BODY` on Count), even where the `waf` skill adds every managed group in Count first; tune one of their rules with `RuleActionOverrides`.
+- Bot Control's Common set catches only self-identifying bots and known-bad IPs; a login, checkout, or other high-value endpoint facing evasive bots needs Targeted. Whenever a bot signal is forwarded to the origin in a request header, the origin must not trust a header of that name that the client sent ([custom request handling](https://docs.aws.amazon.com/waf/latest/developerguide/customizing-the-incoming-request.html)).
+- The three groups the managed firewall runs stay at `OverrideAction: None` (with `SizeRestrictions_BODY` on Count), even where the guide adds every managed group in Count first; tune one of their rules with `RuleActionOverrides`.
 - Validate Count-mode rules before switching to Block, with the Web ACL's logs (turn its logging on first) or with `GetSampledRequests` and the WebACL metrics.
 - Confirm in the current plan mapping that the plan includes a capability, such as Bot Control, Fraud Control, AI-crawler control or advanced DDoS, before recommending it.
