@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "aws-amplify",
   "displayName": "AWS Amplify",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Deploy and host websites and web apps on AWS with AWS Amplify Gen 3: environments, Git and pull request deploys, rollback, custom domains, logs, the firewall, and a backend with managed Postgres, sign-in and row level security. Projects on Amplify Gen 2 get Gen 2 guidance.",
   "author": {
     "name": "AWS"

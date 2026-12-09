@@ -49,10 +49,10 @@ https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-postgresql
 
 Patterns to apply in the code (not to list in the answer) when building an Amplify Gen 3 app on DSQL:
 
-- **Prefer `uuid` primary keys** with `gen_random_uuid()`. Sequences and identity columns are supported, but avoid monotonically increasing keys on high-write tables - they direct all inserts to a single partition and hot-spot it.
+- **Prefer `uuid` primary keys** with `gen_random_uuid()`. Sequences and identity columns are supported, but `SERIAL` and `BIGSERIAL` do not exist, and an identity column or sequence must be `bigint` with `CACHE 1` or a `CACHE` of at least 65536. Avoid monotonically increasing keys on high-write tables - they direct all inserts to a single partition and hot-spot it.
 - **No array column types** (e.g. `text[]`). Use `jsonb` instead.
 - **`CREATE INDEX` must be asynchronous** - use `CREATE INDEX ASYNC`, never plain `CREATE INDEX`.
-- **`jsonb` may return from the `postgres` driver as a string**, not a parsed object. Guard reads: `const tags = typeof row.tags === "string" ? JSON.parse(row.tags) : row.tags`.
+- **Write `jsonb` as a JSON string**: `${JSON.stringify(x)}::jsonb`. A raw JS array parameter fails (`22P02 invalid input syntax for type json`), and Drizzle's `sql` tag expands an array into a `($1, $2)` list. Reads return parsed objects.
 - **DDL and DML must run in separate transactions** (one DDL statement each; a transaction modifies at most 3,000 rows).
 
 When in doubt, the docs page above or the `aurora-dsql` skill wins over anything in this file.
@@ -72,6 +72,7 @@ A different cluster per environment (a test one for `preview`, the real one for 
 With no cluster yet, create one with the AWS CLI and wait until it is `ACTIVE` before connecting: `integration connect dsql` refuses a cluster that is still being created (`The DSQL cluster is not in a usable state. It must be ACTIVE, IDLE, or INACTIVE`). `create-cluster` prints the `identifier` and `arn`:
 
 ```bash
+# a billable resource: after the user's yes
 aws dsql create-cluster --deletion-protection-enabled --region <region>
 aws dsql wait cluster-active --identifier <identifier> --region <region>
 ```
@@ -286,7 +287,7 @@ The token expires quickly, so regenerate it rather than storing it in `.env`.
 
 - **`connect` errors** (no cluster ARN, `not found`, `already exists`): [troubleshooting-errors.md](troubleshooting-errors.md#integration-connect-errors)
 - **Connection Issues**: verify integration with `aws amplifygen3 integration get --name my_database`, check cluster status with `aws dsql get-cluster --identifier <id>`, ensure app has been deployed
-- **Authentication failures / password errors** (e.g. `password authentication failed`, `no password supplied`): a plain node-postgres `Pool` or a bare `postgres()` with no password fails — connect through `AuroraDSQLPool`, or for local development mint a fresh token (see "Connection Details")
+- **Authentication failures / password errors** (with no password, `invalid password packet size`; with a wrong or expired token, `unable to accept connection, access denied`, whose `hint` gives the reason, such as `Signature expired: ...`): a plain node-postgres `Pool` or a bare `postgres()` with no password fails — connect through `AuroraDSQLPool`, or for local development mint a fresh token (see "Connection Details")
 
 ### Cleaning Up
 
@@ -317,10 +318,10 @@ aws amplifygen3 integration connect s3 --name my_storage --arn arn:aws:s3:::my-e
 
 Before connecting, check that the bucket encrypts at rest (`aws s3api get-bucket-encryption --bucket <name>`; SSE-S3 is the default for every bucket, and an SSE-KMS key must let the environment's role use it) and refuses plain HTTP (a bucket policy that denies `aws:SecureTransport` `false`); tell the user if either is missing. Pass exactly one: `--id` (bucket name; the CLI builds `arn:aws:s3:::<name>`) or `--arn` (`arn:<partition>:s3:::<bucket-name>`, needed outside the commercial partition). With neither, the command fails. Variables: `BUCKET_NAME`, `BUCKET_REGION` — confirm with `aws amplifygen3 integration get --name my_storage`.
 
-For local development, download the environment's variables — integration-contributed keys such as `BUCKET_NAME` and `BUCKET_REGION` included — into a dotenv file (the file is overwritten, and secrets come down with empty values). Check first that `.gitignore` covers it: the other values do come down.
+For local development, download the environment's variables — integration-contributed keys such as `BUCKET_NAME` and `BUCKET_REGION` included — into a dotenv file (secrets come down with empty values). It replaces the whole file, so when `.env.local` already exists, download to a new file and copy the keys over: `.env.local` often holds the user's own values, with no other copy. Check first that `.gitignore` covers the file: the other values do come down.
 
 ```bash
-aws amplifygen3 var download .env.local -e preview
+aws amplifygen3 var download .env.amplify.local -e preview   # a new file, not the user's .env.local
 ```
 
 ### Basic Usage
@@ -429,7 +430,7 @@ Create the integration and connect it to environments in one command:
 aws amplifygen3 integration connect bedrock --name my_ai --app my-app --env preview --env production
 ```
 
-Without `--arn` the integration lets the app call any foundation model or inference profile, in any Region. `--arn` instead pins one model and scopes access to it (prefer it when the app calls one model), in either of two shapes:
+Without `--arn` the integration lets the app call any foundation model or inference profile, in any Region. It grants model calls (`bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream`, which cover Converse and ConverseStream) and reading the model catalog. `--arn` instead pins one model and scopes access to it (prefer it when the app calls one model), in either of two shapes:
 
 - a foundation model, `arn:aws:bedrock:<region>::foundation-model/<model-id>`, for a model with on-demand access in that Region;
 - a system-defined inference profile, `arn:aws:bedrock:<region>:<account>:inference-profile/<profile-id>`, for a model Bedrock serves only through a profile, such as the Anthropic Claude models behind `us.anthropic.…` profiles. Access covers the profile and every model it routes to. List the profile ARNs with `aws bedrock list-inference-profiles --type-equals SYSTEM_DEFINED --region <region> --query "inferenceProfileSummaries[].inferenceProfileArn"`. `<account>` is the account the app is in: the fifth field of the app's ARN, which `aws amplifygen3 app get` shows on its `ARN:` line (`App.AppArn` with `--output json`).
@@ -519,5 +520,6 @@ For the `useChat` hook (`@ai-sdk/react`), the request carries UI messages: pass 
 - **Model access denied**: see "Prerequisite: model access" above
 - **`Model '<id>' has reached the end of its life in region '<region>' and can no longer be invoked`** (or `Model '<id>' is not available in region '<region>'`) from `connect bedrock --arn`: Bedrock has retired that model in that Region, or doesn't offer it there; a system-defined profile can outlive its model. Pin an active model or profile (`aws bedrock list-foundation-models --region <region>` or `aws bedrock list-inference-profiles --region <region>`)
 - **`Invocation of model ID <id> with on-demand throughput isn’t supported. Retry your request with the ID or ARN of an inference profile that contains this model.`**: the Region serves that model only through an inference profile. Set `AI_MODEL_ID` to its profile id (`us.<model id>` in US Regions; see "Quick start" above) and deploy again. When the integration pins that model (`BEDROCK_MODEL_ID` is set, and the code reads it first), delete the integration and connect a new one with the profile's ARN instead
+- **`is not authorized to perform: bedrock:ApplyGuardrail`** from a call with a guardrail (`guardrailConfig`): the integration grants model calls, not guardrails, so an app that uses a guardrail needs its environment in `full` mode, with the user's go-ahead ([integration-overview.md](integration-overview.md))
 - **`AWS SigV4 authentication requires AWS credentials`** locally: the provider was created without `credentialProvider: fromNodeProviderChain()`
 - **`BEDROCK_MODEL_ID` is undefined**: the integration was created without `--arn`, so no model id is injected. Set your own in each environment (`aws amplifygen3 var set AI_MODEL_ID <model or inference-profile id> -e preview -e production`), or delete the integration and connect a new one with `--arn`, a foundation-model or inference-profile ARN (the ARN is not editable)

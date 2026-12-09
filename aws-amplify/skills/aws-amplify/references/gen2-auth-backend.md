@@ -12,7 +12,7 @@ export const auth = defineAuth({
     mode: 'REQUIRED',                  // all users; 'OPTIONAL' lets users opt in
     totp: true,
     // sms: true,                      // needs a phone number (phone login or userAttributes.phoneNumber); required when loginWith.phone is on
-    // email: true,                    // needs email login or an email attribute
+    // email: true,                    // needs an SES sender (senders.email), accountRecovery other than 'EMAIL_ONLY' (the email-login default), and email login or an email attribute
   },
 });
 
@@ -24,7 +24,7 @@ defineBackend({ auth });
 
 MFA: the Authenticator handles every step; custom UI MUST handle the MFA setup and challenge steps (`CONTINUE_SIGN_IN_WITH_TOTP_SETUP`, `..._MFA_SETUP_SELECTION`, `..._MFA_SELECTION`, `CONFIRM_SIGN_IN_WITH_TOTP_CODE`; table in [Web Authenticator and flows](gen2-auth-web.md#web-authenticator-and-flows)). Call `updateMFAPreference()` only after `signInStep` is `'DONE'`: before that there is no session, and it rejects with `UserUnAuthenticatedException` ("User needs to be authenticated to call this API.").
 
-**Passwordless** methods combine with each other and with passwords:
+**Passwordless** methods combine with each other and with passwords, but not with `multifactor: { mode: 'REQUIRED' }` (`InvalidPasswordlessConfigError`):
 
 ```typescript
 loginWith: {
@@ -34,7 +34,7 @@ loginWith: {
 },
 ```
 
-The Authenticator (web and mobile) handles email OTP, SMS OTP and passkeys automatically once configured; no custom code is needed. Custom OTP/passkey UIs need extra challenge handling (`CONTINUE_SIGN_IN_WITH_FIRST_FACTOR_SELECTION`, `CONFIRM_SIGN_IN_WITH_EMAIL_CODE`). Apple passkeys need iOS 17.4+, macOS 13.5+ or visionOS 1.0+.
+The React Authenticator shows email OTP, SMS OTP and passkeys by itself once configured. Swift and Android need the user-choice flow (`authenticationFlow: .userChoice()`, `AuthenticationFlow.UserChoice()`; [gen2-auth-mobile.md](gen2-auth-mobile.md)); the Angular, Vue, React Native and Flutter Authenticators have no passwordless screens. A custom OTP/passkey UI MUST call `signIn` with `options: { authFlowType: 'USER_AUTH' }` (otherwise it signs in with SRP and never returns these steps), then handle `CONTINUE_SIGN_IN_WITH_FIRST_FACTOR_SELECTION` and `CONFIRM_SIGN_IN_WITH_EMAIL_CODE` / `_SMS_CODE`. Apple passkeys need iOS 17.4+, macOS 13.5+ or visionOS 1.0+.
 
 **Cognito triggers** MUST be both defined with `defineFunction` AND registered in `triggers: {}`; unregistered, one deploys and never fires (silent no-op). Handlers need `@types/aws-lambda`.
 
@@ -44,15 +44,11 @@ import { preSignUp } from './pre-sign-up/resource';   // defineFunction({ name: 
 import { postConfirmation } from './post-confirmation/resource';
 export const auth = defineAuth({
   loginWith: { email: true },
-  triggers: {
-    preSignUp, postConfirmation,
-    // also: preAuthentication, postAuthentication, createAuthChallenge, defineAuthChallenge,
-    // verifyAuthChallengeResponse, preTokenGeneration, customMessage, userMigration
-  },
+  triggers: { preSignUp, postConfirmation }, // also: preAuthentication, postAuthentication, createAuthChallenge, defineAuthChallenge, verifyAuthChallengeResponse, preTokenGeneration, customMessage, userMigration
 });
 ```
 
-A trigger that writes `defineData` records goes through the data API: `a.schema({...}).authorization(allow => [allow.resource(postConfirmation)])`, then the data client in the handler. If the deploy reports a circular dependency between the auth, data and function stacks, set `resourceGroupName: 'auth'` in the trigger's `defineFunction`.
+A trigger that writes `defineData` records goes through the data API: `a.schema({...}).authorization(allow => [allow.resource(postConfirmation)])`, then the data client in the handler. Give the model an owner field (`UserProfile: a.model({ email: a.string(), profileOwner: a.string() }).authorization(allow => [allow.ownerDefinedIn('profileOwner')])`) and set it, or the user's own `UserProfile.list()` returns nothing. If the deploy reports a circular dependency between the auth, data and function stacks, set `resourceGroupName: 'auth'` in the trigger's `defineFunction`.
 
 ```typescript
 // amplify/auth/post-confirmation/handler.ts
@@ -66,7 +62,8 @@ const { resourceConfig, libraryOptions } = await getAmplifyDataClientConfig(env)
 Amplify.configure(resourceConfig, libraryOptions);
 const client = generateClient<Schema>();
 export const handler: PostConfirmationTriggerHandler = async (event) => {
-  await client.models.UserProfile.create({ email: event.request.userAttributes.email });
+  const { email, sub } = event.request.userAttributes;
+  await client.models.UserProfile.create({ email, profileOwner: `${sub}::${event.userName}` });
   return event;
 };
 ```
@@ -89,8 +86,11 @@ export const data = defineData({
     apiKeyAuthorizationMode: { expiresInDays: 7 }, // optional extra mode
   },
 });
+```
 
-// backend.ts: disable guest access
+Only when no data rule uses `allow.guest()` and no storage path uses `allow.guest`, turn guest access off in `backend.ts`:
+
+```typescript
 const { cfnIdentityPool } = backend.auth.resources.cfnResources;
 cfnIdentityPool.allowUnauthenticatedIdentities = false;
 ```
