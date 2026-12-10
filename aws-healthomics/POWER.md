@@ -37,6 +37,7 @@ Whenever you are asked to perform a task related to any of the following scenari
 - Understanding regional feature availability, GPU instance limitations, or troubleshooting region-specific errors -> use `./steering/regional-capabilities.md`
 - Configuring or troubleshooting local scratch storage (`/tmp`, ephemeral EBS storage, disk exhaustion) for workflow tasks -> use `./steering/ephemeral-storage.md`
 - Scoping down a workflow run's IAM permissions with an inline session policy (the StartRun / StartRunBatch `sessionPolicy` parameter) -> use `./steering/session-policy.md`
+- Choosing x86_64 or ARM64 compute for a run or task (`runtimePlatformPreference`, task-level `runtimePlatform`) -> use `./steering/runtime-platform.md`
 
 
 # Onboarding
