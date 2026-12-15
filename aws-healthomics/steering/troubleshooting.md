@@ -72,4 +72,6 @@ IF a workflow run using VPC networking fails with connectivity-related errors:
     3. Use the results to identify the failing network component (security group, network ACL, NAT Gateway, or route table) and fix it.
     4. Retry the run.
 
+For runs that fail because of a task's `omicsConfigurationName` or `omicsNetworkingMode` directive, or because the run role isn't authorized to use a configuration, see the Failure Handling section of the [Per-Task Networking SOP](./per-task-networking.md).
+
 For VPC infrastructure setup, see the [VPC Setup SOP](./vpc-setup.md). For configuration management, see the [HealthOmics Configuration Management SOP](./healthomics-configuration.md).

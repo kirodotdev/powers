@@ -18,6 +18,7 @@ DO NOT follow this SOP WHEN:
 - User only needs to access S3 and ECR in the same Region — the default `RESTRICTED` networking mode handles this.
 - User wants to manage configurations without starting a run — use the [HealthOmics Configuration Management SOP](./healthomics-configuration.md).
 - User wants to set up a VPC, subnets, or NAT gateways from scratch — use the [VPC Setup SOP](./vpc-setup.md).
+- User wants different tasks of a run to use different configurations, or to keep some tasks off the VPC and the internet — use the [Per-Task Networking SOP](./per-task-networking.md).
 
 ## Prerequisites
 
@@ -40,7 +41,7 @@ DO NOT follow this SOP WHEN:
 2. Verify inputs and parameters are ready (see [Running a Workflow SOP](./running-a-workflow.md) for input validation steps).
 3. Call `StartAHORun` with the following VPC-specific parameters in addition to standard run parameters:
    - `networking_mode` — Set to `VPC`.
-   - `configuration_name` — The name of the `ACTIVE` configuration to use.
+   - `configuration_name` — The name of the `ACTIVE` configuration to use. The service accepts a VPC run without one WHEN the workflow's tasks name their own configurations, but the `StartAHORun` MCP tool requires it (see the [Per-Task Networking SOP](./per-task-networking.md)).
 4. ALWAYS include standard run parameters from `.healthomics/config.toml`:
    - `role_arn` — IAM service role ARN.
    - `output_uri` — S3 output location.
@@ -105,7 +106,7 @@ When using VPC networking with call caching, ensure your workflow engine is conf
 
 ## Limitations and Considerations
 
-- **VPC networking is per-run** — You specify the networking mode each time you start a run. Different runs of the same workflow can use different networking modes.
+- **Networking mode is set per run** — You specify the networking mode each time you start a run. Different runs of the same workflow can use different networking modes. Within a VPC run, individual tasks can use a different configuration, or run in `RESTRICTED` mode, with task directives. See the [Per-Task Networking SOP](./per-task-networking.md).
 - **No public IP for runs** — Connecting a run to a public subnet does NOT give it internet access or a public IP address. Always use private subnets with NAT Gateway routes.
 - **Configuration must be ACTIVE** — You cannot start a run with a configuration that is in `CREATING`, `UPDATING`, `DELETING`, `DELETED`, or `FAILED` status.
 - **Configuration must have VPC settings** — Verify the configuration has `runConfigurations.vpcConfig` before using it for VPC Connected Workflow Runs.

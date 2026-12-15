@@ -51,6 +51,10 @@ run's tasks to fail at run time with an access error (for example, a `403` on an
 S3 object). When helping a user debug a failed run that uses a session policy,
 check whether the policy is too restrictive for the resources the workflow accesses.
 
+IF the workflow's tasks name configurations with `omicsConfigurationName`, the session
+policy must also allow `omics:UseConfiguration` on those configurations. See the
+[Per-Task Networking SOP](./per-task-networking.md).
+
 ## Example
 
 A session policy that scopes the run's S3 access down to just its own output

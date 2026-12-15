@@ -105,7 +105,7 @@ IF the configuration creation fails or gets stuck in `CREATING`:
 8. After resolving the issue, call `DeleteAHOConfiguration` to clean up the failed configuration, then retry `CreateAHOConfiguration`.
 
 IF a configuration deletion fails:
-1. Check if active workflow runs are using the configuration. You cannot delete a configuration that is in use.
+1. Check if active workflow runs are using the configuration, either as the run's configuration or through a task's `omicsConfigurationName` directive. You cannot delete a configuration that is in use.
 2. Wait for all runs using the configuration to complete, then retry `DeleteAHOConfiguration`.
 
 IF deleting the service-linked role fails:
