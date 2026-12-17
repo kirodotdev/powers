@@ -148,6 +148,13 @@ Documentation is available at https://kiro.dev/docs/powers/
 
 ---
 
+### kling-ai
+**Kling AI** - Generate and edit images, create videos, generate and edit audio, manage reusable Elements, motion control, voices, and async generation tasks via Kling AI's official remote MCP server with OAuth 2.1.
+
+**MCP Servers:** kling-ai (HTTPS)
+
+---
+
 ### localstack
 **Develop AWS apps with LocalStack** - Build, test, and debug AWS applications locally and in CI/CD using LocalStack. Manage the local cloud environment, deploy infrastructure with CDK/Terraform/SAM, analyze logs, enforce IAM policies, inject chaos faults, and manage state snapshots.
 

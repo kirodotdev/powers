@@ -1,0 +1,23 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "kling-ai",
+  "displayName": "Kling AI",
+  "version": "1.6.2",
+  "description": "Official Kling AI Power for image, video, and audio generation and editing, voice management, Elements, motion control, and task tracking via Kling AI's remote MCP server.",
+  "author": {
+    "name": "KLING AI Pte Ltd",
+    "url": "https://kling.ai/"
+  },
+  "homepage": "https://kling.ai/",
+  "repository": "https://github.com/kirodotdev/powers",
+  "license": "MIT",
+  "keywords": [
+    "kling",
+    "kling-ai",
+    "image-generation",
+    "video-generation",
+    "audio-generation",
+    "multimodal",
+    "mcp"
+  ]
+}
