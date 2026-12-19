@@ -1,0 +1,24 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "kling-ai-cn",
+  "displayName": "Kling AI (China)",
+  "version": "1.5.3",
+  "description": "Official Kling AI China Mainland Power (klingai.com) for 3-45s video generation with 可灵 4.5 Preview (480p Draft-to-1080p via draft_to_final_video), Kling 4.0, Kling Image 4.0, Kling Audio 1.0, voice management, Elements, motion control, and async task tracking via OAuth 2.1.",
+  "author": {
+    "name": "KLING AI Pte Ltd",
+    "url": "https://klingai.com/"
+  },
+  "homepage": "https://klingai.com/",
+  "repository": "https://github.com/kirodotdev/powers",
+  "license": "MIT",
+  "keywords": [
+    "kling",
+    "kling-ai-cn",
+    "china",
+    "image-generation",
+    "video-generation",
+    "audio-generation",
+    "multimodal",
+    "mcp"
+  ]
+}

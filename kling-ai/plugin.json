@@ -1,0 +1,23 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "kling-ai",
+  "displayName": "Kling AI",
+  "version": "1.6.4",
+  "description": "Official Kling AI Global Power for 3-45s video generation with Kling 4.5 Preview (480p Draft-to-1080p via draft_to_final_video), Kling 4.0, Kling Image 4.0, Kling Audio 1.0, voice management, Elements, motion control, and async task tracking via OAuth 2.1.",
+  "author": {
+    "name": "KLING AI Pte Ltd",
+    "url": "https://kling.ai/"
+  },
+  "homepage": "https://kling.ai/",
+  "repository": "https://github.com/kirodotdev/powers",
+  "license": "MIT",
+  "keywords": [
+    "kling",
+    "kling-ai",
+    "image-generation",
+    "video-generation",
+    "audio-generation",
+    "multimodal",
+    "mcp"
+  ]
+}
