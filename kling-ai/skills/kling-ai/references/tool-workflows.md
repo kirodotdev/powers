@@ -19,7 +19,7 @@
 
 ## Task status refresh
 
-- If the Kiro MCP App renders, let it refresh internally. For a direct status request or a report that a result is missing, query the original `generationId` once and report the current status or usable result.
+- If the Claude Code MCP App renders, let it refresh internally. For a direct status request or a report that a result is missing, query the original `generationId` once and report the current status or usable result.
 - If the App does not render during generation, poll the same `generationId` with `query_tasks` at the provider-permitted interval until success, failure, cancellation, or the turn cannot continue. If the query returns an invalid-resource error and explicitly asks to query the same ID later, allow one more query at the permitted interval during that polling loop. Stop on a repeated error, rate limit, or other query failure.
 - If refresh stops or fails, return the task number and the last confirmed status, such as submitted or processing, and explain that it could not be refreshed. Report the status as unknown only when no status was confirmed. A status refresh never creates another generation.
 
@@ -38,6 +38,6 @@
 - Create or update an Element only as requested, following the complete-resource rules in [asset workflows](asset-workflows.md).
 - Delete an Element only when the user explicitly identifies the deletion target. A cover replacement that requires delete-and-recreate needs explicit authorization for the ID change.
 - Create (`voice_create`), rename (`voice_update`), or delete (`voice_delete`) a personal voice only as explicitly requested and after confirming live rollout availability in `tools/list` and `who_am_i`. Official `ttsVoices` are read-only; never attempt to rename or delete them.
-- Call `logout` or switch accounts only when explicitly requested. Re-enter native Kiro OAuth through `/mcp` and stop other Kling calls until authorization completes.
+- Call `logout` or switch accounts only when explicitly requested. Re-enter native Claude Code OAuth through `/mcp` and stop other Kling calls until authorization completes.
 
 Never retry a generation automatically. For an ambiguous submission without a confirmed `generationId`, report unknown creation and billing state. Task-history or trace-ID lookup is unavailable.

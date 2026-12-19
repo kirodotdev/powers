@@ -1,6 +1,6 @@
 ---
 name: kling-ai-generate-audio
-description: Write Kling AI / 可灵 audio prompts for speech, dialogue, sound effects, ambience, and music, prepare fast or professional Audio 1.0 settings and voice bindings for approval, and submit authorized text-to-audio, professional audio-edit, or on-demand MP3/WAV stem download requests in Kiro.
+description: Write Kling AI / 可灵 audio prompts for speech, dialogue, sound effects, ambience, and music, prepare fast or professional Audio 1.0 settings and voice bindings for approval, and submit authorized text-to-audio, professional audio-edit, or on-demand MP3/WAV stem download requests in Claude Code.
 ---
 
 # Kling AI audio generation and editing

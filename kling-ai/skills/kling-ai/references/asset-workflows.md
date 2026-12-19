@@ -49,7 +49,7 @@ Use this reference for library operations and media preparation. The live `tools
 
 ## Local media uploads
 
-- Prefer media already attached in Kiro and accepted by the selected model. If a public URL is accepted by the live tool, use it directly; do not download it unnecessarily. A historical Kling result must be refreshed by `generationId` immediately before reuse, never reused from an old URL in conversation history.
+- Prefer media already attached in Claude Code and accepted by the selected model. If a public URL is accepted by the live tool, use it directly; do not download it unnecessarily. A historical Kling result must be refreshed by `generationId` immediately before reuse, never reused from an old URL in conversation history.
 - If no usable attachment reference exists and the live MCP exposes `file_upload`, request an upload ticket with the real filename, MIME type, byte size, and the same `taskTraceId`. Never send a local path as a remote URL.
 - Complete the provider's second upload step with the returned ticket and upload URL using multipart form data containing `ticket` and the binary `file`. A ticket response is not upload completion; use the media URL only after the upload service confirms success.
 - Bind the full URL from the successful upload response's `data.url` or equivalent live field directly to the declared media slot. Preserve the path, query string, parameter order, case, and escaping, including any `x-kcdn-pid`, `pkey`, and `cacheKey` values. When the outbound request is visible, compare `inputs[].url` with the response value exactly. If the full value is unavailable, pause the dependent submission and follow [media-reference troubleshooting](troubleshooting.md#upload-or-media-reference-fails).
