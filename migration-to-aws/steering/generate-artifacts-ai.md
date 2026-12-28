@@ -264,7 +264,7 @@ echo ""
 # Step 1: Verify AgentCore CLI is installed
 if ! command -v agentcore &> /dev/null; then
     echo "AgentCore CLI not found. Install with:"
-    echo "  pip install bedrock-agentcore-cli"
+    echo "  npm install -g @aws/agentcore"
     if [ "$EXECUTE" != "--execute" ]; then
         echo "[DRY-RUN] Continuing with remaining steps..."
     else
@@ -502,7 +502,8 @@ echo ""
 
 # Step 1: Verify dependencies
 echo "--- Prerequisites ---"
-run_cmd "pip install strands-agents strands-agents-tools boto3 bedrock-agentcore-cli"
+run_cmd "pip install strands-agents strands-agents-tools boto3"
+run_cmd "npm install -g @aws/agentcore"
 
 # Step 2: Create AgentCore project
 run_cmd "agentcore create --name $PROJECT_NAME"
