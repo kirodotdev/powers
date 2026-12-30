@@ -148,6 +148,20 @@ Documentation is available at https://kiro.dev/docs/powers/
 
 ---
 
+### kling-ai
+**Kling AI (Global)** - Generate 3-45s videos with Kling 4.5 Preview (480p Draft-to-1080p via `draft_to_final_video`), Kling 4.0, Kling Image 4.0, and Kling Audio 1.0, manage reusable Elements, motion control, voices, and async generation tasks via Kling AI's Global remote MCP server (`https://kling.ai/mcp/plugin`) with OAuth 2.1.
+
+**MCP Servers:** kling-ai (HTTPS, Global)
+
+---
+
+### kling-ai-cn
+**Kling AI (China Mainland)** - Generate 3-45s videos with 可灵 4.5 Preview (480p Draft-to-1080p via `draft_to_final_video`), Kling 4.0, Kling Image 4.0, and Kling Audio 1.0, manage reusable Elements, motion control, voices, and async generation tasks via Kling AI's China Mainland remote MCP server (`https://klingai.com/mcp/plugin`) with OAuth 2.1.
+
+**MCP Servers:** kling-ai (HTTPS, China Mainland)
+
+---
+
 ### localstack
 **Develop AWS apps with LocalStack** - Build, test, and debug AWS applications locally and in CI/CD using LocalStack. Manage the local cloud environment, deploy infrastructure with CDK/Terraform/SAM, analyze logs, enforce IAM policies, inject chaos faults, and manage state snapshots.
 
