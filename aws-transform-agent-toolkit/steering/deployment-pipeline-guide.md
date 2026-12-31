@@ -8,7 +8,7 @@ description: "Guidance for deploying AWS Transform agents (Docker, ECR, Bedrock 
 
 This guide covers the complete deployment pipeline for AWS Transform agents, including IAM role setup, container builds, Bedrock AgentCore runtime deployment, and registry integration. This is based on the battle-tested patterns from the AWS Transform modernization workshop demo project.
 
-> **💡 Recommended Approach**: For the easiest deployment experience, use the MCP deployment tools instead of manual scripts. See [Deploy Agent Workflow Guide](deploy-agent-workflow.md) for the recommended workflow that works cross-platform (Windows/macOS/Linux) and handles all phases automatically.
+> **💡 Recommended Approach**: For the easiest deployment experience, use the MCP deployment tools instead of manual scripts. See [Deploy Agent Workflow Guide](deploy-agent-workflow.md) for the recommended workflow that works cross-platform (Windows/macOS/Linux): one tool builds, pushes and deploys, three more register the agent.
 >
 > This guide documents the manual shell script approach for reference and advanced customization.
 
@@ -37,7 +37,7 @@ The AWS Transform agent deployment model requires two IAM roles, each with speci
 **IMPORTANT PREREQUISITES:**
 1. **AWS Account Allowlisting**: Your AWS account ID must be allowlisted by the AWS Transform team before you can register agents with the AWS Transform registry. Contact your Solutions Architect or AWS Transform team to request allowlisting for your account.
 
-The following CloudFormation template defines all required IAM roles.
+The following CloudFormation template defines all required IAM roles. Save it as `pipeline/iam-roles.yaml`.
 
 ```yaml
 AWSTemplateFormatVersion: "2010-09-09"
@@ -73,8 +73,6 @@ Resources:
                 Action:
                   - bedrock:InvokeModel
                   - bedrock:InvokeModelWithResponseStream
-                  - bedrock-runtime:Converse
-                  - bedrock-runtime:InvokeModel
                 Resource: "*"
               - Sid: TransformAgentsApiPolicy
                 Effect: Allow
@@ -95,6 +93,8 @@ Resources:
                   - logs:CreateLogGroup
                   - logs:CreateLogStream
                   - logs:PutLogEvents
+                  - logs:DescribeLogGroups
+                  - logs:DescribeLogStreams
                 Resource: "*"
               - Sid: XRayTracing
                 Effect: Allow
@@ -159,8 +159,6 @@ Outputs:
 
 ### Deploying the CloudFormation Stack
 
-**Before deploying**, ensure your AWS account has been allowlisted by the AWS Transform team.
-
 ```bash
 aws cloudformation deploy \
   --template-file pipeline/iam-roles.yaml \
@@ -180,7 +178,7 @@ The deployment pipeline follows a **four-phase automation pattern**: Build → P
 ```
 Phase 1: BUILD
   ├─ Docker build with platform=linux/arm64
-  ├─ Install SDK wheels from local files
+  ├─ Install the SDK packages from PyPI
   ├─ Create MCP wrapper scripts
   └─ Save images as .tar for verification
 
@@ -192,8 +190,8 @@ Phase 2: PUSH
 
 Phase 3: DEPLOY
   ├─ Create Bedrock AgentCore runtimes with unique names (timestamp with seconds)
-  ├─ Poll status until READY (or ACTIVE in older API versions)
-  ├─ Detect terminal failure states (FAILED, STOPPED, DELETE_FAILED)
+  ├─ Poll status until READY
+  ├─ Detect terminal failure states (CREATE_FAILED, UPDATE_FAILED, DELETE_FAILED)
   └─ Capture runtime ARNs for registration
 
 Phase 4: REGISTER
@@ -215,38 +213,39 @@ CONTAINER_CMD = "finch"  # or "docker" if finch not available
 
 **Windows**:
 ```python
-# Use Docker Desktop (finch is not available on Windows)
+# Use Docker Desktop with authentication configured
 CONTAINER_CMD = "docker"
 ```
 
 **Why finch on macOS/Linux**: Docker Desktop requires organization authentication which can cause silent failures in corporate environments. Finch is Amazon's open-source container runtime that works without licensing issues.
 
-**Why docker on Windows**: Finch does not support Windows. Windows users must use Docker Desktop with proper authentication configured.
-
 **Alternative: AWS CodeBuild** (Recommended for cross-platform teams)
 - Offload container builds to AWS CodeBuild
-- Handles ARM64 builds natively (using Amazon Linux 2 ARM64 instances)
+- Builds ARM64 images natively in an ARM64 build environment
 - No local container runtime needed
 - Works consistently across all developer platforms
-- See Section 8 for CodeBuild setup
+- The MCP tools start an existing project named `atx-agent-builder`. Create it first, with a source that holds your agent code: the tools do not create it and do not upload the source
+- Its buildspec must build the image and push it to `$ECR_REPO:$IMAGE_TAG` in your ECR registry; the tools pass both variables
 
 #### 2. Runtime Names with Seconds Precision
 
 ```python
-# Lines 282-283 from deploy_agents.py
 runtime_name = (
-    f"atx_ws_{name.replace('-', '_')}_{datetime.now().strftime('%m%d%H%M%S')}"
+    f"atx_ws_{name.replace('-', '_')[:30]}_{datetime.now().strftime('%m%d%H%M%S')}"
 )
 ```
 
+**Example**: `atx_ws_code_analysis_agent_0225143015` (month, day, hour, minute, second)
+
 **Why**: Bedrock AgentCore has a runtime name cooldown period. Using timestamp with seconds precision (not just minutes) prevents "runtime name already exists" errors during rapid redeployment cycles.
+
+**Why `[:30]`**: A runtime name has at most 48 characters, and the prefix and the timestamp take 18.
 
 #### 3. Status Polling for READY
 
 ```python
-# Lines 378-422 from deploy_agents.py
 def _poll_runtime_status(runtime_id: str, region: str, name: str) -> str:
-    """Poll Bedrock AgentCore runtime status until READY (or ACTIVE) or failure. Returns the ARN."""
+    """Poll Bedrock AgentCore runtime status until READY or failure. Returns the ARN."""
     log.info(
         "  Polling runtime status for %s (timeout %ds)...", name, AGENTCORE_POLL_TIMEOUT
     )
@@ -278,26 +277,23 @@ def _poll_runtime_status(runtime_id: str, region: str, name: str) -> str:
         arn = result.get("agentRuntimeArn", "")
         log.info("  [%3.0fs] %s status: %s", elapsed, name, status)
 
-        if status == "ACTIVE" or status == "READY":
+        if status == "READY":
             log.info("  ✓ %s is %s (ARN: %s)", name, status, arn)
             return arn
 
         if status in AGENTCORE_TERMINAL_FAILURE_STATES:
-            failure_reasons = result.get("statusReasons", [])
             log.error("  ✗ %s entered terminal state: %s", name, status)
-            if failure_reasons:
-                log.error("  Reasons: %s", json.dumps(failure_reasons, indent=2))
+            log.error("  Reason: %s", result.get("failureReason"))
             sys.exit(1)
 
         time.sleep(AGENTCORE_POLL_INTERVAL)
 ```
 
-**Why**: Bedrock AgentCore runtime deployment is asynchronous. The create call returns immediately, but the runtime isn't usable until status reaches READY or ACTIVE. This polling loop with timeout prevents premature registration.
+**Why**: Bedrock AgentCore runtime deployment is asynchronous. The create call returns immediately, but the runtime isn't usable until status reaches READY. This polling loop with timeout prevents premature registration.
 
 #### 4. Error Handling with stderr Capture
 
 ```python
-# Lines 72-86 from deploy_agents.py
 def run_json(cmd: list[str]) -> dict:
     """Run a command and parse JSON output."""
     result = run(cmd, capture=True, check=False)
@@ -317,10 +313,9 @@ def run_json(cmd: list[str]) -> dict:
 
 **Why**: Many AWS CLI failures produce cryptic exit codes. Capturing and logging stderr provides actionable error messages for debugging.
 
-#### 5. Using --cli-input-json for Complex Structures
+#### 5. Using json.dumps for Complex Structures
 
 ```python
-# Lines 313-331 from deploy_agents.py
 result = run_json(
     [
         "aws",
@@ -334,6 +329,8 @@ result = run_json(
         execution_role_arn,
         "--network-configuration",
         json.dumps({"networkMode": "PUBLIC"}),
+        "--environment-variables",
+        json.dumps({"STAGE": "prod", "REGION": region}),
         "--region",
         region,
         "--output",
@@ -344,10 +341,11 @@ result = run_json(
 
 **Why**: Passing JSON as string arguments avoids shell escaping issues and makes complex nested structures explicit.
 
+**Environment variables**: Always pass `STAGE` and `REGION`. Without `STAGE` the server cannot build the Agentic API endpoint and the agent does not initialize.
+
 #### 6. Phase Skip Flags for Iteration
 
 ```python
-# Lines 659-674 from deploy_agents.py
 parser.add_argument(
     "--skip-build",
     action="store_true",
@@ -394,9 +392,10 @@ from datetime import datetime
 CONTAINER_CMD = "finch"  # Use finch, not docker
 AGENTCORE_POLL_INTERVAL = 10  # seconds
 AGENTCORE_POLL_TIMEOUT = 120  # seconds
-AGENTCORE_TERMINAL_FAILURE_STATES = {"FAILED", "STOPPED", "DELETE_FAILED"}
+AGENTCORE_TERMINAL_FAILURE_STATES = {"CREATE_FAILED", "UPDATE_FAILED", "DELETE_FAILED"}
 
 def main():
+    args = parse_args()  # the skip flags above
     config = load_config()
 
     # Phase 1: Build
@@ -430,41 +429,26 @@ FROM --platform=linux/arm64 public.ecr.aws/docker/library/python:3.11-slim
 
 **Why ECR Public (not Docker Hub)**: `public.ecr.aws/docker/library/python` is the AWS-operated public mirror of Docker Hub's official Python image. Same bits, no AWS account required to pull.
 
-### SDK Installation
+### Complete Dockerfile Templates
 
-Install the AWS Transform SDK packages from PyPI:
+The canonical Dockerfile templates are maintained as standalone files for easy reference and single-source-of-truth maintenance:
 
-```dockerfile
-# Install AWS Transform SDK from PyPI
-RUN pip install --no-cache-dir \
-    agent-builder-sdk-aws-transform \
-    agent-builder-agentic-mcp-aws-transform
-```
+- **Orchestrator**: [dockerfile-orchestrator.md](./dockerfile-orchestrator.md)
+- **Subagent**: [dockerfile-subagent.md](./dockerfile-subagent.md)
+
+They install the SDK packages from PyPI, register the botocore service models and create the MCP wrapper script. **Use them verbatim** — do not generate a Dockerfile from scratch.
 
 ### Botocore Service Model Registration ⚠️ CRITICAL
 
-**REQUIRED**: You MUST register the botocore service models for the Agentic API and Agent Registry API. Without these, boto3 clients will fail with "Unknown service" errors.
-
-The service model JSON files ship with the `agent-builder-sdk-aws-transform` pip package. After installing the SDK, register them from the installed path:
-
-```dockerfile
-# Register botocore service models from the installed SDK package
-RUN pip install --no-cache-dir awscli && \
-    SDK_MODELS=$(python -c "from importlib.resources import files; print(files('agent_builder_sdk').joinpath('botocore_models'))") && \
-    aws configure add-model --service-name atxagentregistryexternal \
-      --service-model "file://${SDK_MODELS}/atxagentregistryexternal/2022-07-26/service-2.json" && \
-    aws configure add-model --service-name transformagenticservice \
-      --service-model "file://${SDK_MODELS}/transformagenticservice/2018-05-10/service-2.json"
-```
+**REQUIRED**: The image MUST register the botocore service models for the Agentic API and Agent Registry API. The JSON files ship with the `agent-builder-sdk-aws-transform` pip package; the templates register them from the installed path with `aws configure add-model`.
 
 **Why**: AWS Transform uses custom AWS service APIs not part of the standard boto3 distribution:
-- `transformagenticservice` - Used by BaseAgent SDK to invoke other agents (InvokeAgent operation)
+- `transformagenticservice` - The Agentic API, which a running agent calls (InvokeAgent, GetJob)
 - `atxagentregistryexternal` - Used to register and publish agents to AWS Transform registry
 
-Without registering these service models, your agent will fail at runtime when trying to:
-- Invoke subagents from an orchestrator
-- Register the agent with AWS Transform registry
-- Use any BaseAgent SDK features that call Agentic API
+The SDK's own client loads the models from the package. Without the registration, these fail:
+- The tools of the Agentic MCP server
+- The AWS CLI, and a boto3 client that you create before the SDK creates its own
 
 **Common Error Without Service Models**:
 ```
@@ -473,25 +457,7 @@ botocore.exceptions.UnknownServiceError: Unknown service: 'transformagenticservi
 
 ### MCP Runtime Wrapper
 
-Bedrock AgentCore expects an MCP server binary at a specific path:
-
-```dockerfile
-# Create MCP server wrapper binary
-RUN mkdir -p /home/amazon/AgentBuilderAgenticMCP/bin && \
-    printf '#!/bin/bash\npython -m agent_builder_agentic_mcp "$@"\n' > /home/amazon/AgentBuilderAgenticMCP/bin/agent-builder-agentic-mcp && \
-    chmod +x /home/amazon/AgentBuilderAgenticMCP/bin/agent-builder-agentic-mcp
-```
-
-**Why**: Bedrock AgentCore runtime looks for `agent-builder-agentic-mcp` binary in this exact path. The wrapper script delegates to the Python module installed from PyPI.
-
-### Complete Dockerfile Templates
-
-The canonical Dockerfile templates are maintained as standalone files for easy reference and single-source-of-truth maintenance:
-
-- **Orchestrator**: [dockerfile-orchestrator.md](./dockerfile-orchestrator.md)
-- **Subagent**: [dockerfile-subagent.md](./dockerfile-subagent.md)
-
-These templates incorporate both the botocore service model registration and MCP wrapper script creation documented above. **Use them verbatim** — do not generate a Dockerfile from scratch.
+By default `AgentRuntimeServer` starts the Agentic MCP server from `/home/amazon/AgentBuilderAgenticMCP/bin/agent-builder-agentic-mcp` (its `binary_location` argument). The templates create a wrapper script at this path, which delegates to the Python module installed from PyPI.
 
 ### Docker Build Command
 
@@ -511,7 +477,7 @@ finch build \
 
 ```bash
 aws bedrock-agentcore-control create-agent-runtime \
-  --agent-runtime-name atx_ws_my_agent_02251430 \
+  --agent-runtime-name atx_ws_my_agent_0225143015 \
   --agent-runtime-artifact '{
     "containerConfiguration": {
       "containerUri": "111122223333.dkr.ecr.us-east-1.amazonaws.com/aws-transform-agents/my-agent:latest"
@@ -519,6 +485,7 @@ aws bedrock-agentcore-control create-agent-runtime \
   }' \
   --role-arn arn:aws:iam::111122223333:role/AgentCoreExecutionRole \
   --network-configuration '{"networkMode": "PUBLIC"}' \
+  --environment-variables '{"STAGE":"prod","REGION":"us-east-1"}' \
   --region us-east-1 \
   --output json
 ```
@@ -526,17 +493,21 @@ aws bedrock-agentcore-control create-agent-runtime \
 **Returns**:
 ```json
 {
-  "agentRuntimeId": "abc123def456",
-  "agentRuntimeName": "atx_ws_my_agent_02251430",
+  "agentRuntimeArn": "arn:aws:bedrock-agentcore:us-east-1:111122223333:runtime/atx_ws_my_agent_0225143015-AbCdEf1234",
+  "agentRuntimeId": "atx_ws_my_agent_0225143015-AbCdEf1234",
+  "agentRuntimeVersion": "1",
+  "createdAt": "2026-02-25T14:30:15Z",
   "status": "CREATING"
 }
 ```
+
+The id is `<name>-<10 characters>`. Registration needs `agentRuntimeArn`.
 
 ### Get Agent Runtime Status
 
 ```bash
 aws bedrock-agentcore-control get-agent-runtime \
-  --agent-runtime-id abc123def456 \
+  --agent-runtime-id atx_ws_my_agent_0225143015-AbCdEf1234 \
   --region us-east-1 \
   --output json
 ```
@@ -544,19 +515,21 @@ aws bedrock-agentcore-control get-agent-runtime \
 **Returns**:
 ```json
 {
-  "agentRuntimeId": "abc123def456",
-  "agentRuntimeName": "atx_ws_my_agent_02251430",
-  "agentRuntimeArn": "arn:aws:bedrock-agentcore:us-east-1:111122223333:agent-runtime/abc123def456",
+  "agentRuntimeId": "atx_ws_my_agent_0225143015-AbCdEf1234",
+  "agentRuntimeName": "atx_ws_my_agent_0225143015",
+  "agentRuntimeArn": "arn:aws:bedrock-agentcore:us-east-1:111122223333:runtime/atx_ws_my_agent_0225143015-AbCdEf1234",
   "status": "READY",
-  "containerConfiguration": {
-    "containerUri": "111122223333.dkr.ecr.us-east-1.amazonaws.com/aws-transform-agents/my-agent:latest"
+  "agentRuntimeArtifact": {
+    "containerConfiguration": {
+      "containerUri": "111122223333.dkr.ecr.us-east-1.amazonaws.com/aws-transform-agents/my-agent:latest"
+    }
   },
   "roleArn": "arn:aws:iam::111122223333:role/AgentCoreExecutionRole",
   "networkConfiguration": {
     "networkMode": "PUBLIC"
   },
-  "createdAt": "2026-02-25T14:30:00Z",
-  "updatedAt": "2026-02-25T14:32:15Z"
+  "createdAt": "2026-02-25T14:30:15Z",
+  "lastUpdatedAt": "2026-02-25T14:32:15Z"
 }
 ```
 
@@ -572,12 +545,15 @@ aws bedrock-agentcore-control list-agent-runtimes \
 
 ```bash
 aws bedrock-agentcore-control update-agent-runtime \
-  --agent-runtime-id abc123def456 \
+  --agent-runtime-id atx_ws_my_agent_0225143015-AbCdEf1234 \
   --agent-runtime-artifact '{
     "containerConfiguration": {
       "containerUri": "111122223333.dkr.ecr.us-east-1.amazonaws.com/aws-transform-agents/my-agent:v2"
     }
   }' \
+  --role-arn arn:aws:iam::111122223333:role/AgentCoreExecutionRole \
+  --network-configuration '{"networkMode": "PUBLIC"}' \
+  --environment-variables '{"STAGE":"prod","REGION":"us-east-1"}' \
   --region us-east-1
 ```
 
@@ -585,7 +561,7 @@ aws bedrock-agentcore-control update-agent-runtime \
 
 ```bash
 aws bedrock-agentcore-control delete-agent-runtime \
-  --agent-runtime-id abc123def456 \
+  --agent-runtime-id atx_ws_my_agent_0225143015-AbCdEf1234 \
   --region us-east-1
 ```
 
@@ -602,13 +578,7 @@ Error response from daemon: Get https://111122223333.dkr.ecr.us-east-1.amazonaws
 
 **Root Cause**: Docker Desktop on macOS requires organization authentication which may not be configured in CI/CD environments.
 
-**Solution**: Use `finch` instead of `docker`:
-
-```python
-CONTAINER_CMD = "finch"
-```
-
-**Why It Works**: Finch is Amazon's open-source container runtime built on containerd and doesn't require Docker Desktop licensing or org authentication.
+**Solution**: Repeat the ECR login. If the error stays, use `finch` instead of `docker` (see [Container Runtime Selection](#1-container-runtime-selection-platform-specific)).
 
 ---
 
@@ -622,33 +592,19 @@ Runtime name 'atx_ws_my_agent' already exists or was recently deleted
 
 **Root Cause**: Bedrock AgentCore has a cooldown period for runtime names. Even after deleting a runtime, the name cannot be immediately reused.
 
-**Solution**: Append timestamp with **seconds precision** to runtime names:
-
-```python
-runtime_name = (
-    f"atx_ws_{name.replace('-', '_')}_{datetime.now().strftime('%m%d%H%M%S')}"
-)
-```
-
-**Example**: `atx_ws_code_analysis_agent_02251430` (month, day, hour, minute, second)
+**Solution**: Append timestamp with **seconds precision** to runtime names (see [the code in Section 3](#2-runtime-names-with-seconds-precision)).
 
 **Why Seconds Matter**: Using only `%m%d%H%M` (without seconds) still causes collisions during rapid testing cycles. Adding seconds provides uniqueness within a 1-second window.
 
 ---
 
-### Issue 3: Silent Publish Failures with Positional Arguments
+### Issue 3: Silent Publish Failures with --version
 
 **Symptom**: `publish-agent-version` command returns success but version doesn't appear in registry.
 
-**Root Cause**: AWS CLI silently ignores malformed JSON when passed as positional arguments instead of named parameters.
+**Root Cause**: `--version` is a global option of the AWS CLI. The CLI prints its own version, exits 0 and sends no request.
 
 **Bad**:
-```bash
-aws atxagentregistryexternal publish-agent-version \
-  my-agent 1.0.0 '{"computeConfiguration": ...}'
-```
-
-**Good**:
 ```bash
 aws atxagentregistryexternal publish-agent-version \
   --name my-agent \
@@ -656,20 +612,32 @@ aws atxagentregistryexternal publish-agent-version \
   --configuration '{"computeConfiguration": ...}'
 ```
 
-**Solution**: Always use `--cli-input-json` or named parameters:
+**Good**:
+```bash
+aws atxagentregistryexternal publish-agent-version \
+  --cli-input-json file://publish-agent-version.json \
+  --endpoint-url https://iad.prod.agent-registry-external.elastic-gumby.ai.aws.dev \
+  --region us-east-1
+```
+
+**Solution**: Put `name`, `version` and `configuration` in the file, or use the `publish_agent_version` MCP tool. `get-agent-version` needs the same form. In the pipeline script:
 
 ```python
+with open("publish-agent-version.json", "w") as f:
+    json.dump({"name": name, "version": version, "configuration": configuration}, f)
+
 run_json([
     "aws",
     "atxagentregistryexternal",
     "publish-agent-version",
-    "--name", name,
-    "--version", version,
-    "--configuration", json.dumps(configuration),
+    "--cli-input-json", "file://publish-agent-version.json",
     "--endpoint-url", endpoint,
-    "--region", region
+    "--region", region,
+    "--output", "json"
 ])
 ```
+
+The `agentCard` in `configuration` needs all seven capability flags. Without the seventh, `allowChatWhenJobTerminated`, the registry refuses the version. See [agentCard Structure](agent-registration.md#agentcard-structure).
 
 ---
 
@@ -682,18 +650,7 @@ AccessDeniedException: Cross-account pass role is not allowed
 
 **Root Cause**: AWSTransformAgentInvokeRole trust policy doesn't include the correct AWS Transform compute service principal for your environment.
 
-**Solution**: Trust policy must include the AWS Transform compute service principal:
-
-```yaml
-AssumeRolePolicyDocument:
-  Version: "2012-10-17"
-  Statement:
-    - Effect: Allow
-      Principal:
-        Service:
-          - prod.us-east-1.compute.elastic-gumby.aws.internal
-      Action: sts:AssumeRole
-```
+**Solution**: Trust policy must include the AWS Transform compute service principal, `prod.us-east-1.compute.elastic-gumby.aws.internal`, as in [Section 2](#section-2-complete-cloudformation-template).
 
 **Verification**:
 ```bash
@@ -712,23 +669,7 @@ is not authorized to perform: bedrock:InvokeModel / transform-agents:GetAgentIns
 
 **Root Cause**: AgentCoreExecutionRole missing Bedrock and AWS Transform Agentic API permissions.
 
-**Solution**: Add required permissions to AgentCoreExecutionRole:
-
-```yaml
-- Sid: BedrockInvoke
-  Effect: Allow
-  Action:
-    - bedrock:InvokeModel
-    - bedrock:InvokeModelWithResponseStream
-    - bedrock-runtime:Converse
-    - bedrock-runtime:InvokeModel
-  Resource: "*"
-- Sid: TransformAgentsApiPolicy
-  Effect: Allow
-  Action:
-    - transform-agents:*
-  Resource: "*"
-```
+**Solution**: Add the statements `BedrockInvoke` and `TransformAgentsApiPolicy` of the [template in Section 2](#section-2-complete-cloudformation-template) to AgentCoreExecutionRole.
 
 **Note**: Bedrock AgentCore needs broad access because:
 - Agents may invoke different Bedrock models dynamically
@@ -746,21 +687,12 @@ Container exited with code 1: exec /usr/local/bin/python: exec format error
 
 **Root Cause**: Image was built for x86_64 but Bedrock AgentCore runtimes run on ARM64 (Graviton) instances.
 
-**Solution**: Always specify `--platform linux/arm64` in Dockerfile FROM directive:
-
-```dockerfile
-FROM --platform=linux/arm64 public.ecr.aws/docker/library/python:3.11-slim
-```
+**Solution**: Specify `linux/arm64` in the Dockerfile FROM directive and in the build command (see [Section 4](#section-4-docker-build-context)).
 
 **Verification**:
 ```bash
 finch inspect modernization-orchestrator:latest | grep Architecture
 # Should output: "Architecture": "arm64"
-```
-
-**Build Command**:
-```bash
-finch build --platform linux/arm64 -f Dockerfile -t my-agent:latest .
 ```
 
 ---
@@ -778,20 +710,17 @@ finch build --platform linux/arm64 -f Dockerfile -t my-agent:latest .
 
 ```bash
 aws bedrock-agentcore-control get-agent-runtime \
-  --agent-runtime-id abc123def456 \
+  --agent-runtime-id atx_ws_my_agent_0225143015-AbCdEf1234 \
   --region us-east-1 \
-  --query 'statusReasons'
+  --query '[status, failureReason]'
 ```
 
-**Common Failure Reasons**:
-- `IMAGE_PULL_FAILED`: AgentCoreExecutionRole lacks ECR permissions
-- `CONTAINER_UNHEALTHY`: Health check endpoint not responding
-- `CONTAINER_EXITED`: Application crashed (check CloudWatch logs)
+`failureReason` is a string that explains a failed status (`CREATE_FAILED`, `UPDATE_FAILED`). The MCP deploy tools do not know `CREATE_FAILED` and report a timeout after 120 s, so run this command to see the reason.
 
 **Debugging**:
 1. Verify ECR permissions in AgentCoreExecutionRole
 2. Test health check locally: `curl http://localhost:8080/ping`
-3. Check CloudWatch log group: `/aws/bedrock-agentcore/agent-runtime/<runtime-id>`
+3. Check CloudWatch log group: `/aws/bedrock-agentcore/runtimes/<runtime-id>-DEFAULT`
 
 ---
 
@@ -799,7 +728,7 @@ aws bedrock-agentcore-control get-agent-runtime \
 
 **Symptom**: Agent registration succeeds but agent doesn't appear in AWS Transform UI.
 
-**Root Cause**: Registered to wrong registry endpoint.
+**Root Cause**: Registered to wrong registry endpoint, or your account has no access: agents are `RESTRICTED`, so grant each account access with `update_publisher_access_control`.
 
 **Solution**: Verify registry endpoint is the prod endpoint:
 
@@ -821,13 +750,10 @@ aws atxagentregistryexternal get-agent \
 
 ## Section 7: End-to-End Example
 
-### Reference Implementation
+### Project Layout
 
-The complete working implementation is available in the AWS Transform modernization workshop demo project:
+The example uses this layout. Section 3 has the pattern for `deploy_agents.py`, not a complete script: add `parse_args`, `load_config`, `run`, `log`, the four `phase_*` functions and the call of `main()`.
 
-**Location**: `<your-project-root>/pipeline/`
-
-**Key Files**:
 ```
 pipeline/
 ├── deploy_agents.py       # Four-phase deployment automation
@@ -838,21 +764,20 @@ pipeline/
 src/
 ├── orchestrator/
 │   ├── Dockerfile         # Orchestrator container definition
-│   ├── app.py             # Flask app with /invoke endpoint
-│   ├── orchestrator.py    # Multi-agent orchestration logic
-│   └── requirements.txt   # Python dependencies
+│   ├── app.py             # Starts AgentRuntimeServer (/invocations and /ping on port 8080)
+│   └── orchestrator.py    # Multi-agent orchestration logic
 └── subagents/
     ├── Dockerfile.analysis         # Analysis agent container
     ├── Dockerfile.transformation   # Transformation agent container
     ├── code_analysis_subagent.py
-    ├── code_transformation_subagent.py
-    └── requirements.txt
+    └── code_transformation_subagent.py
 
+requirements.txt           # Python dependencies, in the root of the build context
 ```
 
 ### Running the Example
 
-1. **Clone the demo project**:
+1. **Go to your project**:
    ```bash
    cd <your-project-root>
    ```
@@ -863,14 +788,7 @@ src/
    export AWS_REGION=us-east-1
    ```
 
-3. **Deploy IAM roles** (one-time setup):
-   ```bash
-   aws cloudformation deploy \
-     --template-file pipeline/iam-roles.yaml \
-     --stack-name aws-transform-agent-iam-roles \
-     --capabilities CAPABILITY_NAMED_IAM \
-     --region us-east-1
-   ```
+3. **Deploy IAM roles** (one-time setup): see [Deploying the CloudFormation Stack](#deploying-the-cloudformation-stack)
 
 4. **Edit configuration**:
    ```bash
@@ -905,7 +823,7 @@ src/
    PHASE 3: DEPLOY TO AGENTCORE
    ============================================================
    Creating Bedrock AgentCore runtime for code-analysis-agent ...
-     ✓ Created runtime ID: abc123def456
+     ✓ Created runtime ID: atx_ws_code_analysis_agent_0225143015-AbCdEf1234
      Polling runtime status for code-analysis-agent (timeout 120s)...
      [ 10s] code-analysis-agent status: CREATING
      [ 20s] code-analysis-agent status: CREATING
@@ -924,8 +842,8 @@ src/
    DEPLOYMENT COMPLETE
    ============================================================
      code-analysis-agent
-       Runtime ID:  abc123def456
-       Runtime ARN: arn:aws:bedrock-agentcore:us-east-1:111122223333:agent-runtime/abc123def456
+       Runtime ID:  atx_ws_code_analysis_agent_0225143015-AbCdEf1234
+       Runtime ARN: arn:aws:bedrock-agentcore:us-east-1:111122223333:runtime/atx_ws_code_analysis_agent_0225143015-AbCdEf1234
 
    All 3 agents deployed and registered successfully.
    ```
@@ -950,16 +868,24 @@ src/
      --region us-east-1
    ```
 
-3. **Test agent invocation** (via AWS Transform):
+3. **Test agent invocation**: start a job that uses the agent in the AWS Transform web app, or call the runtime directly with a JSON-RPC payload:
    ```bash
-   # This requires AWS Transform access
-   curl -X POST https://your-atx-instance/api/v1/invoke \
-     -H "Content-Type: application/json" \
-     -d '{
-       "agentName": "code-analysis-agent",
-       "agentVersion": "1.0.0",
-       "payload": {"request": "analyze this code"}
-     }'
+   aws bedrock-agentcore invoke-agent-runtime \
+     --agent-runtime-arn arn:aws:bedrock-agentcore:us-east-1:111122223333:runtime/atx_ws_code_analysis_agent_0225143015-AbCdEf1234 \
+     --content-type "application/json" \
+     --accept "application/json" \
+     --payload fileb://payload.json \
+     --region us-east-1 \
+     response.json
+   ```
+   `payload.json` is plain JSON, not Base64. It carries the ids and the authorization token of a job:
+   ```json
+   {"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {"message": {
+     "role": "user", "kind": "message", "messageId": "1", "parts": [{"kind": "text", "text": "Hello"}],
+     "extensions": ["ATX_A2A.AgentInitializationContext"],
+     "metadata": {"ATX_A2A.AgentInitializationContext": {
+       "jobMetadata": {"workspaceId": "<workspace-id>", "jobId": "<job-id>"},
+       "agentInstanceId": "<agent-instance-id>", "authorizationToken": "<token>"}}}}}
    ```
 
 ---
@@ -970,37 +896,38 @@ This guide covers the complete AWS Transform agent deployment lifecycle:
 
 1. **IAM Setup**: Two roles (AgentCoreExecutionRole, AWSTransformAgentInvokeRole) with precise trust policies
 2. **Build Pipeline**: Four-phase automation (Build → Push → Deploy → Register) with error handling
-3. **Docker Best Practices**: ARM64 platform, SDK wheel installation, MCP wrapper creation
+3. **Docker Best Practices**: ARM64 platform, service model registration, MCP wrapper creation
 4. **Bedrock AgentCore Operations**: Create, poll, verify runtimes with proper status checking
 5. **Common Issues**: Solutions for Docker auth, runtime cooldown, trust policies, platform mismatches
 
 **Key Takeaways**:
-- Always use `finch` instead of `docker` on macOS/Linux (finch is not available on Windows — use Docker Desktop there)
+- Prefer `finch` to `docker` on macOS/Linux, and use Docker Desktop on Windows
 - Include seconds in runtime name timestamps
 - Specify `--platform linux/arm64` for all builds
-- Poll Bedrock AgentCore status until READY/ACTIVE before registration
-- Use `--cli-input-json` or named parameters to avoid silent failures
+- Pass `STAGE` and `REGION` to every runtime that you create
+- Poll Bedrock AgentCore status until READY before registration
+- Publish versions with `--cli-input-json`, never with `--version`
 - Trust the prod principal in AWSTransformAgentInvokeRole
-
-**Reference Implementation**: `<your-project-root>/pipeline/`
 
 ## Alternative: Using MCP Deployment Tools (Recommended)
 
-Instead of manual shell scripts, you can deploy agents directly from Kiro using the new MCP deployment tools:
+Instead of manual shell scripts, you can deploy agents directly from Kiro using the MCP deployment tools:
 
 ```python
-# Full pipeline (build → push → deploy → register)
+# Build → push → deploy
 deploy_agent_full_pipeline(
-    agent_path="./agents/modernization",
+    agent_path="/home/me/agents/modernization",  # absolute path; the build context
     agent_name="modernization-orchestrator",
-    owner_contact_info="team@example.com",
-    agent_version="1.0.0"
+    owner_contact_info="",
+    skip_registry=True
 )
 ```
 
+Then register the agent with `register_agent`, `publish_agent_version` and `update_publisher_access_control`. The tool's own register phase does not send `allowChatWhenJobTerminated`, so the registry refuses the version. The ARN of `AWSTransformAgentInvokeRole` goes into `atxAccessRoleArn` of the published configuration. The full sequence is in the [Deploy Agent Workflow Guide](deploy-agent-workflow.md).
+
 **Advantages of MCP Tools:**
-- **Cross-platform**: Works on Windows (uses CodeBuild), macOS (uses finch), and Linux (uses docker)
-- **Auto-detection**: Automatically detects best container runtime and IAM roles
+- **Cross-platform**: Windows uses CodeBuild; macOS and Linux use finch, else docker, else CodeBuild
+- **Auto-detection**: Detects the container runtime. Builds the ARN of `AgentCoreExecutionRole` from your account id without a check; for another role name, pass `execution_role_arn`
 - **Error handling**: Returns structured errors with helpful hints
 - **No manual scripts**: No need to maintain separate shell scripts for each phase
 - **Conversational**: Deploy agents through natural conversation with Kiro
