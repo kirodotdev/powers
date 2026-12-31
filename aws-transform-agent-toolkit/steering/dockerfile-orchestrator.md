@@ -2,11 +2,11 @@
 
 **MANDATORY** — use this Dockerfile verbatim when scaffolding an orchestrator agent. Do NOT generate a Dockerfile from scratch. A minimal Dockerfile will fail on first invocation with two separate bugs:
 
-1. **Missing botocore service models** — agent init fails with `Unknown service: 'transformagenticservice'`. The SDK registers these models on the host during install, but they must also be registered inside the container.
+1. **Missing botocore service models** — the tools of the Agentic MCP server fail with `Unknown service: 'transformagenticservice'`. Registering the models on the host (`POWER.md` Step 2) does not cover the container: they must also be registered there.
 
-2. **Missing MCP server shim** — `AgentRuntimeServer` spawns the Agentic MCP server from the hardcoded path `/home/amazon/AgentBuilderAgenticMCP/bin/agent-builder-agentic-mcp`. Without the shim, the runtime fails with `FileNotFoundError` and the agent is stuck in STARTING.
+2. **Missing MCP server shim** — by default, `AgentRuntimeServer` starts the Agentic MCP server from the path `/home/amazon/AgentBuilderAgenticMCP/bin/agent-builder-agentic-mcp`. Without the shim, agent setup fails with `FileNotFoundError` and the agent never reaches RUNNING.
 
-Adapt the `COPY src/orchestrator/ .` line and `ENTRYPOINT` to match your source layout. Everything else must remain as-is.
+Adapt the `COPY src/orchestrator/ .` line and `ENTRYPOINT` to match your source layout. When you upgrade the SDK in your virtual environment, set the same version in the `pip install` line: with an unchanged line, the build can keep the old one. Everything else must remain as-is.
 
 **Note on the base image**: `public.ecr.aws/docker/library/python` is the AWS-operated public mirror of Docker Hub's official Python image — equivalent bits, no AWS account required to pull.
 
@@ -22,10 +22,10 @@ RUN apt-get update && \
 
 # Install AWS Transform SDK from PyPI
 RUN pip install --no-cache-dir \
-    agent-builder-sdk-aws-transform \
-    agent-builder-agentic-mcp-aws-transform \
-    agent-builder-types-aws-transform \
-    agent-builder-mcp-client-aws-transform
+    'agent-builder-sdk-aws-transform>=1.2.0' \
+    'agent-builder-agentic-mcp-aws-transform>=1.1.0' \
+    'agent-builder-types-aws-transform>=1.0.0' \
+    'agent-builder-mcp-client-aws-transform>=1.0.0'
 
 # Register botocore service models (REQUIRED for Agentic API and Agent Registry API)
 RUN pip install --no-cache-dir awscli && \

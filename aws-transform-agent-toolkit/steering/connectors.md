@@ -87,8 +87,8 @@ from agent_builder_sdk.env_var import get_agent_context_from_env
 
 
 def s3_for_connector(connector_id: str) -> tuple[Any, str]:
-    # At DEBUG, botocore logs requests and responses, and they hold secrets. The SDK's
-    # configure_logging() sets DEBUG when STAGE is not prod.
+    # At DEBUG, botocore logs requests and responses, and they hold secrets. Keep it at INFO,
+    # also when your code or the SDK sets the root logger to DEBUG.
     logging.getLogger("botocore").setLevel(logging.INFO)
     ctx = get_agent_context_from_env()
     connector_client = ConnectorClient(workspace_id=ctx.workspace_id, job_id=ctx.job_id,
@@ -145,9 +145,9 @@ ValidationException: ... Partner '<name>' is not authorized to access this type 
 | `agent-builder-agentic-mcp-aws-transform` | The tool `create_platform_connector_hitl_task` | 1.1.0 |
 | `agent-builder-sdk-aws-transform` | The class `ConnectorClient` | 1.2.0 |
 
-To upgrade an agent, pin `agent-builder-agentic-mcp-aws-transform>=1.1.0` and
-`agent-builder-sdk-aws-transform>=1.2.0` in the `pip install` line of its Dockerfile, then rebuild
-the image. The pin is the step that matters: a changed line makes the build run the install again.
-With an unchanged line, the build reuses the cached install layer and keeps the old versions, and
-then the tool is missing with no error. Only a hand-run `docker build` of an unchanged Dockerfile
-needs `--no-cache`.
+To upgrade an agent, pin `'agent-builder-agentic-mcp-aws-transform>=1.1.0'` and
+`'agent-builder-sdk-aws-transform>=1.2.0'` in the `pip install` line of its Dockerfile, then rebuild
+the image. Keep the quotes: without them the shell reads `>` as a redirect. The pin is the step that
+matters: a changed line makes the build run the install again. With an unchanged line, the build can
+keep the old versions, and then the tool is missing with no error. This is also true for the build
+tools of the MCP server: they have no `--no-cache` option.
