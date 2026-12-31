@@ -116,11 +116,11 @@ jobs:
       - uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
+      - uses: docker/setup-buildx-action@v3
       - run: |
-          docker manifest create ${{ env.REGISTRY }}/${{ env.IMAGE }}:${{ env.TAG }} \
+          docker buildx imagetools create -t ${{ env.REGISTRY }}/${{ env.IMAGE }}:${{ env.TAG }} \
             ${{ env.REGISTRY }}/${{ env.IMAGE }}:${{ env.TAG }}-amd64 \
             ${{ env.REGISTRY }}/${{ env.IMAGE }}:${{ env.TAG }}-arm64
-          docker manifest push ${{ env.REGISTRY }}/${{ env.IMAGE }}:${{ env.TAG }}
 ```
 
 #### Docker Buildx with Remote Native Builders
@@ -137,6 +137,8 @@ docker buildx build \
   --tag ${REGISTRY}/${IMAGE}:${TAG} \
   --push .
 ```
+
+No arm64 host to point at? A hosted builder with native arm64 machines, such as [Docker Build Cloud](https://docs.docker.com/build-cloud/) or [Depot](https://depot.dev/docs/container-builds/how-to-guides/arm-containers), runs the same multi-platform build without QEMU.
 
 #### AWS CodeBuild
 
@@ -356,11 +358,11 @@ jobs:
       - uses: docker/login-action@v3
         with:
           registry: myregistry
+      - uses: docker/setup-buildx-action@v3
       - run: |
-          docker manifest create myregistry/myapp:latest \
+          docker buildx imagetools create -t myregistry/myapp:latest \
             myregistry/myapp:latest-amd64 \
             myregistry/myapp:latest-arm64
-          docker manifest push myregistry/myapp:latest
 ```
 
 ---
