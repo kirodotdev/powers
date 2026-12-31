@@ -923,7 +923,7 @@ deploy_agent_full_pipeline(
 )
 ```
 
-Then register the agent with `register_agent`, `publish_agent_version` and `update_publisher_access_control`. The tool's own register phase does not send `allowChatWhenJobTerminated`, so the registry refuses the version. The ARN of `AWSTransformAgentInvokeRole` goes into `atxAccessRoleArn` of the published configuration. The full sequence is in the [Deploy Agent Workflow Guide](deploy-agent-workflow.md).
+Then register the agent with `register_agent`, `publish_agent_version` and `update_publisher_access_control`. These three tools take the same arguments in every version of the MCP server. In `agent-builder-mcp-aws-transform` 1.1.4 and older, the tool's own register phase does not send `allowChatWhenJobTerminated`, so the registry refuses the version. The ARN of `AWSTransformAgentInvokeRole` goes into `atxAccessRoleArn` of the published configuration. The full sequence is in the [Deploy Agent Workflow Guide](deploy-agent-workflow.md).
 
 **Advantages of MCP Tools:**
 - **Cross-platform**: Windows uses CodeBuild; macOS and Linux use finch, else docker, else CodeBuild

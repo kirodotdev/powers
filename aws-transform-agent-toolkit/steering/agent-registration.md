@@ -59,7 +59,7 @@ client = boto3.client(
 2. **Deploy to Bedrock AgentCore** via `aws bedrock-agentcore-control create-agent-runtime`
 3. **Register, publish, and enable access** — call three MCP tools in this order: `register_agent` → `publish_agent_version` → `update_publisher_access_control`
 
-> **Tip:** Each of the three tools makes one API call and returns JSON, with an `error` field if the call fails. After the publish, call `get_agent_version` with the new `version` until `status` is `ACTIVE`; for `VERIFICATION_FAILED`, read `statusMessage`. For steps 1 and 2 you can use `deploy_agent_full_pipeline(..., owner_contact_info="", skip_registry=True)`. Skip its register phase: the registry refuses the version that it sends (see [deploy-agent-workflow.md](./deploy-agent-workflow.md)). For manual CLI registration, see the detailed API sections below.
+> **Tip:** Each of the three tools makes one API call and returns JSON, with an `error` field if the call fails. After the publish, call `get_agent_version` with the new `version` until `status` is `ACTIVE`; for `VERIFICATION_FAILED`, read `statusMessage`. For steps 1 and 2 you can use `deploy_agent_full_pipeline(..., owner_contact_info="", skip_registry=True)`. Skip its register phase: in `agent-builder-mcp-aws-transform` 1.1.4 and older, the registry refuses the version that it sends, and on every version the tool reports success even when this phase fails (see [deploy-agent-workflow.md](./deploy-agent-workflow.md)). For manual CLI registration, see the detailed API sections below.
 
 ## Bedrock AgentCore Deployment Requirements
 

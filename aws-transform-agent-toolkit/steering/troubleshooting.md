@@ -83,7 +83,7 @@ description: "Field-tested troubleshooting guide for common AWS Transform agent 
 
 Forward-looking field for A2A agent discovery. Required by `PublishAgentVersion`. boto3 does not check its content: an incomplete card fails with an error from the service. Must contain at least the required fields (id, name, description, version, capabilities with seven flags and the extensions). See the Minimal agentCard Example in `agent-registration.md`.
 
-`deploy_agent_full_pipeline` leaves out the flag `allowChatWhenJobTerminated`, so the registry refuses its version, but the tool still returns `success: true` (the error is in `phases.register`). Publish with `publish_agent_version` instead: see `deploy-agent-workflow.md`.
+In `agent-builder-mcp-aws-transform` 1.1.4 and older, `deploy_agent_full_pipeline` leaves out the flag `allowChatWhenJobTerminated`, so the registry refuses its version. On every version, the tool returns `success: true` even when the registration fails (the error is in `phases.register`). Publish with `publish_agent_version` instead: see `deploy-agent-workflow.md`.
 
 ### 9. Large Publish Payload Fails
 

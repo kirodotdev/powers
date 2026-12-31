@@ -234,7 +234,7 @@ This power includes an MCP server with search and registration tools:
   - Creates Bedrock AgentCore runtime and polls until READY
   - Generates unique runtime names with timestamp to avoid conflicts
 - **deploy_agent_full_pipeline** - Build, push and deploy in one call
-  - Pass `owner_contact_info=""` and `skip_registry=True`: the registry refuses the version that the tool's register phase publishes. Then register with the registry tools below; see [steering/deploy-agent-workflow.md](./steering/deploy-agent-workflow.md)
+  - Pass `owner_contact_info=""` and `skip_registry=True`: in `agent-builder-mcp-aws-transform` 1.1.4 and older, the registry refuses the version that the tool's register phase publishes; on every version, the tool reports success even when that phase fails. Register with the registry tools below; see [steering/deploy-agent-workflow.md](./steering/deploy-agent-workflow.md)
   - Uses the role `AgentCoreExecutionRole` unless you pass `execution_role_arn`
   - Platform-aware: Windows users automatically use CodeBuild, macOS/Linux prefer local finch/Docker
 

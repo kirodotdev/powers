@@ -103,7 +103,7 @@ deploy_agent_full_pipeline(
 )
 ```
 
-**Why `skip_registry=True`:** the register phase of this tool does not send `allowChatWhenJobTerminated`, a capability flag that the registry requires. The registry refuses the version, and the tool still returns `"success": true`. So register the agent yourself in Step 3.
+**Why `skip_registry=True`:** in `agent-builder-mcp-aws-transform` 1.1.4 and older, the register phase of this tool does not send `allowChatWhenJobTerminated`, a capability flag that the registry requires, so the registry refuses the version. On every version, the tool returns `"success": true` even when its register phase fails. So register the agent yourself in Step 3.
 
 The tool will automatically:
 - Detect platform (Windows → CodeBuild, macOS/Linux → finch, else docker, else CodeBuild)
