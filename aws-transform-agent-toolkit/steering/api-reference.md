@@ -8,13 +8,11 @@ description: "Guidance for working with AWS Transform APIs (Agentic API, Registr
 
 ## Overview
 
-The AWS Transform Agentic API provides operations for agents to interact with AWS Transform. All operations use JSON-RPC protocol over HTTPS with AWS SigV4 authentication.
+The AWS Transform Agentic API provides operations for agents to interact with AWS Transform. The operations below use the AWS JSON 1.0 protocol over HTTPS with AWS SigV4 authentication. For the Registry API, see `agent-registration.md`.
 
-**Base Endpoint**: Configured via `QT_AGENTIC_API_ENDPOINT` environment variable
+**Base Endpoint**: The SDK builds it from `STAGE` and `AWS_REGION`; `QT_AGENTIC_API_ENDPOINT` overrides it
 
 **Authentication**: AWS SigV4 signing with `transform-agents` signing name
-
-**Protocol**: JSON 1.0
 
 ## Common Request Structure
 
@@ -51,7 +49,7 @@ Invoke another agent (orchestrator or subagent) to perform a task.
 |-------|------|----------|-------------|
 | `requestContext` | RequestContext | Yes | Job and authorization context |
 | `agentId` | String | Yes | Agent identifier (pattern: `^[a-z0-9-]+$`) |
-| `inputPayload` | AgentInputPayload | No | Input data for the agent |
+| `inputPayload` | AgentInputPayload | No | Input data for the agent, as one string in `serializedPayload` |
 | `idempotencyToken` | UUID | No | Token for idempotent retries |
 | `agentVersion` | String | No | Specific agent version (pattern: `^\d+\.\d+\.\d+(?:-dev-[a-zA-Z0-9]+)?$`) |
 | `agentInstanceId` | UUID | No | Existing agent instance to resume |
@@ -77,8 +75,7 @@ Invoke another agent (orchestrator or subagent) to perform a task.
   "agentId": "infrastructure-analyzer",
   "agentVersion": "1.0.0",
   "inputPayload": {
-    "task": "analyze",
-    "config": "{...}"
+    "serializedPayload": "{\"task\": \"analyze\"}"
   }
 }
 ```
@@ -139,9 +136,9 @@ Retrieve details about the current transformation job.
   "job": {
     "jobId": "12345678-1234-1234-1234-123456789012",
     "workspaceId": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-    "status": "IN_PROGRESS",
+    "statusDetails": {"status": "EXECUTING"},
     "objective": "Migrate infrastructure to AWS",
-    "createdAt": "2024-01-15T10:30:00Z"
+    "creationTime": "2024-01-15T10:30:00Z"
   }
 }
 ```
@@ -171,7 +168,7 @@ List available agents that can be invoked.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `items` | Array | No | List of agent metadata summaries |
+| `items` | Array | No | List of agent metadata summaries. `name` is the `agentId` for InvokeAgent |
 | `nextToken` | String | No | Token for next page |
 
 **Example Request**:
@@ -196,16 +193,9 @@ List available agents that can be invoked.
 {
   "items": [
     {
-      "agentId": "infrastructure-analyzer",
-      "agentName": "Infrastructure Analyzer",
-      "agentType": "SUB_AGENT",
-      "version": "1.0.0"
-    },
-    {
-      "agentId": "cost-calculator",
-      "agentName": "Cost Calculator",
-      "agentType": "SUB_AGENT",
-      "version": "2.1.0"
+      "name": "infrastructure-analyzer",
+      "type": "SUB_AGENT",
+      "description": "Analyzes infrastructure"
     }
   ],
   "nextToken": "eyJuZXh0VG9rZW4..."
@@ -237,7 +227,7 @@ List all agent invocations for the current job.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `agentInstances` | Array | Yes | List of agent instances |
+| `agentInstanceSummaries` | Array | No | List of agent instances |
 | `nextToken` | String | No | Token for next page |
 
 **Example Request**:
@@ -260,13 +250,12 @@ List all agent invocations for the current job.
 
 ```json
 {
-  "agentInstances": [
+  "agentInstanceSummaries": [
     {
       "agentInstanceId": "98765432-8765-8765-8765-987654321098",
       "agentId": "infrastructure-analyzer",
-      "status": "COMPLETED",
-      "startedAt": "2024-01-15T10:35:00Z",
-      "completedAt": "2024-01-15T10:40:00Z"
+      "agentType": "SUB_AGENT",
+      "agentInstanceStatus": "COMPLETED"
     }
   ]
 }
@@ -295,12 +284,11 @@ Get details about a specific agent invocation.
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `agentInstanceId` | UUID | Yes | Instance identifier |
-| `agentInstanceStatus` | String | Yes | INVOKING, INVOKED, RUNNING, COMPLETED, FAILED |
+| `agentInstanceStatus` | String | Yes | INVOKING, INVOKED, RUNNING, IDLE, COMPLETED, FAILED, UNRESPONSIVE, STOPPING, STOPPED |
 | `agentOutput` | Object | No | Present when COMPLETED |
 | `agentOutput.serializedPayload` | String | No | JSON string with response data |
-| `statusReason` | String | No | Failure reason (when FAILED) |
 
-**Instance lifecycle:** INVOKING → INVOKED → RUNNING → COMPLETED or FAILED. Poll for RUNNING before sending messages; poll for COMPLETED to extract results.
+**Instance lifecycle:** INVOKING → INVOKED → RUNNING → COMPLETED, FAILED or STOPPED. Poll for RUNNING before sending messages; poll for COMPLETED to extract results. Stop polling on FAILED and STOPPED too, and set a timeout. The response has no failure reason: read the agent's logs.
 
 **Extracting response:**
 ```python
@@ -329,16 +317,12 @@ response_text = payload.get("response", "")
 
 ```json
 {
-  "agentInstance": {
-    "agentInstanceId": "98765432-8765-8765-8765-987654321098",
-    "agentId": "infrastructure-analyzer",
-    "status": "COMPLETED",
-    "startedAt": "2024-01-15T10:35:00Z",
-    "completedAt": "2024-01-15T10:40:00Z",
-    "outputPayload": {
-      "result": "analysis_complete",
-      "findings": [...]
-    }
+  "agentInstanceId": "98765432-8765-8765-8765-987654321098",
+  "agentId": "infrastructure-analyzer",
+  "agentType": "SUB_AGENT",
+  "agentInstanceStatus": "COMPLETED",
+  "agentOutput": {
+    "serializedPayload": "{\"response\": \"Analysis complete\"}"
   }
 }
 ```
@@ -360,9 +344,9 @@ Send an A2A message to a running agent instance.
 | `agentInstanceId` | UUID | Yes | Target agent instance (or `"ATX_CHAT"` for webapp chat) |
 | `params` | Object | Yes | Message payload with A2A `message` object |
 
-**CRITICAL:** SendMessage has a ~25s internal timeout. If the subagent takes longer, returns error code `-32603` with HTTP 200. The subagent is still processing — use the fire-and-forget + polling pattern: send the message, then poll `GetAgentInstance` until COMPLETED.
+**CRITICAL:** Each SendMessage attempt gets 29 s. `AgentRuntimeServer` acknowledges at 28 s and keeps working — use the fire-and-forget + polling pattern: send the message, then poll `GetAgentInstance` for the result.
 
-**ATX_CHAT:** Use `agentInstanceId="ATX_CHAT"` to send messages to the webapp chat. The required A2A format uses `extensions` with `userSelection: "jobCreator"` metadata. See `orchestrator-patterns.md` for the working code pattern.
+**ATX_CHAT:** Use `agentInstanceId="ATX_CHAT"` to send messages to the webapp chat. See "ATX_CHAT Messaging" in `orchestrator-patterns.md` for the working code pattern.
 
 ---
 
@@ -376,9 +360,9 @@ Create or replace the job plan with steps visible in the AWS Transform webapp.
 |-------|------|----------|-------------|
 | `plan.nodes` | Array | Yes | List of step objects with `stepLabel`, `stepName`, `description` |
 | `mode` | Object | Yes | Use `{"override": {}}` to replace existing plan |
-| `idempotencyToken` | UUID | Yes | Required for all mutating calls |
+| `idempotencyToken` | UUID | No | boto3 generates it. Pass your own to make a retry idempotent |
 
-**CRITICAL:** `PutJobPlan` assigns its own `stepId` values. The response does NOT include them. Call `ListJobPlanSteps` immediately after to get the `stepLabel → stepId` mapping.
+**CRITICAL:** `PutJobPlan` assigns its own `stepId` values. Read the `stepLabel → stepId` mapping from `mappings` in the response, a list of `{stepLabel, stepId}`.
 
 ### ListJobPlanSteps
 
@@ -391,11 +375,11 @@ Update a plan step's status.
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `planStep.stepId` | String | Yes | API-assigned stepId (NOT stepLabel) |
-| `planStep.status` | String | Yes | NOT_STARTED, IN_PROGRESS, SUCCEEDED, FAILED, PENDING_HUMAN_INPUT |
-| `planStep.description` | String | No | Error message for FAILED status |
-| `idempotencyToken` | UUID | Yes | Required |
+| `planStep.status` | String | No | NOT_STARTED, IN_PROGRESS, SUCCEEDED, FAILED, PENDING_HUMAN_INPUT |
+| `planStep.description` | String | No | Error message for FAILED status (max 350 chars) |
+| `idempotencyToken` | UUID | No | Same as PutJobPlan |
 
-**CRITICAL:** The error message field is `description`, NOT `errorMessage`. Using `errorMessage` silently drops the error text.
+**CRITICAL:** The error message field is `description`, NOT `errorMessage`. With `errorMessage`, boto3 raises `ParamValidationError` and the step is not updated.
 
 ### UpdateJobStatus
 
@@ -417,15 +401,16 @@ Create a HITL task attached to a job plan step.
 | `title` | String | Yes | Form title |
 | `description` | String | Yes | Form description (max 1024 chars) |
 | `stepId` | String | No | Plan step to attach to |
-| `blockingType` | String | Yes | `"BLOCKING"` (wait for input) or `"NON_BLOCKING"` (display only) |
+| `blockingType` | String | No | `"BLOCKING"` (job waits for the input) or `"NON_BLOCKING"` (job continues, the form still collects input) |
+| `hitlTaskType` | String | No | `"NORMAL"` or `"DASHBOARD"` (display only) |
 | `hitlRequestArtifact.artifactId` | String | No | Uploaded form schema artifact |
-| `idempotencyToken` | UUID | Yes | Required |
+| `idempotencyToken` | UUID | No | Same as PutJobPlan |
 
 ### StartHitlTask / GetHitlTask / CloseHitlTask
 
-- **StartHitlTask**: Activates the form in the webapp. Status: CREATED → AWAITING.
-- **GetHitlTask**: Poll for status. When SUBMITTED, download the response artifact.
-- **CloseHitlTask**: Close with `closureType: "CLOSED"`. Always close after processing.
+- **StartHitlTask**: Activates the form in the webapp. Status: CREATED → AWAITING_HUMAN_INPUT.
+- **GetHitlTask**: Poll until `hitlTask.hitlTaskStatus` is SUBMITTED or CLOSED (a NON_BLOCKING task goes straight to CLOSED), then download the response artifact, `hitlTask.humanArtifact.artifactId`. Stop on CANCELLED. Do not poll a DASHBOARD task: it ends in DELIVERED and has no answer. AWAITING_APPROVAL, or `action` `"REJECT"`, is not an answer yet: keep polling.
+- **CloseHitlTask**: After processing, close with `closureType: "CLOSED"`, unless the task is already CLOSED.
 
 ---
 
@@ -433,21 +418,23 @@ Create a HITL task attached to a job plan step.
 
 ### UploadArtifact (CreateArtifactUploadUrl + PUT + CompleteArtifactUpload)
 
-Three-step process: get presigned URL, PUT content, mark complete. Used for HITL form schemas and reports.
+Three-step process: get presigned URL, PUT content with the `requestHeaders` of the response (each value is a list: send its first item), mark complete. `upload_from_presigned_url(response, content)` from `agent_builder_sdk.agentic_framework.common` does the PUT. Used for HITL form schemas and reports.
 
 ### DownloadArtifact (CreateArtifactDownloadUrl + GET)
 
 Get presigned URL, then GET the content. Used to retrieve HITL user responses.
 
-Use `AgenticApiHelper.create_artifact_upload_url()`, PUT content, then `complete_artifact_upload()`. For download: `create_artifact_download_url()` then GET.
+The SDK class `ArtifactStore` (`agent_builder_sdk.agentic_framework.artifact_store`) does all steps: `upload_artifact(content, digest, category_type="AGENT_OUTPUT", file_type="JSON")` returns the artifact id, `download_artifact(artifact_id, destination_file_path)` writes the file. The digest is the base64 of the raw SHA-256 bytes, not the hex string.
+
+**File for the user:** Call `CreateArtifactUploadUrl` (MCP tool `create_artifact_upload_url`) with `categoryType` `"CUSTOMER_OUTPUT"` and `visibility` `"EXTERNAL"`. The default `"INTERNAL"`, which the `ArtifactStore` call above sends, hides the file from the user.
 
 ---
 
 ## AgenticApiHelper Pattern
 
-The recommended pattern for calling the Agentic API is to extend `AgenticApiHelper` from the SDK. It provides `_inject_request_context()` which automatically adds `workspaceId`, `jobId`, `agentInstanceId`, and `authorizationToken` to every API call.
+The recommended pattern for calling the Agentic API is to extend `AgenticApiHelper` from the SDK. It provides `_inject_request_context(request)` which returns the request with `workspaceId`, `jobId`, `agentInstanceId`, and `authorizationToken` added.
 
-Create an `AgenticApiHelper` subclass that calls `_inject_request_context()` on every API request. Do NOT use raw `boto3` clients directly — you'll get `Missing required parameter: requestContext` errors. Search `keyword_search("AgenticApiHelper")` for the SDK class documentation.
+Create an `AgenticApiHelper` subclass that calls `_inject_request_context()` on every API request. Do NOT use raw `boto3` clients directly — you'll get `Missing required parameter in input: "requestContext"` errors. Its constructor, like that of `ArtifactStore`, needs four keyword arguments: `workspace_id`, `job_id` and `agent_instance_id` (from `get_agent_context_from_env()` in `agent_builder_sdk.env_var`) and `client` (`get_agentic_api_client()` in `agent_builder_sdk.agentic_framework.client_factory`).
 
 ---
 
