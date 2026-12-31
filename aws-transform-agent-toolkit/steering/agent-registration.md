@@ -57,9 +57,9 @@ client = boto3.client(
 
 1. **Build & containerize** your agent
 2. **Deploy to Bedrock AgentCore** via `aws bedrock-agentcore-control create-agent-runtime`
-3. **Register, publish, and enable access** — use the `register_agent` MCP tool to perform steps 3–5 in a single call (RegisterAgent → PublishAgentVersion → UpdatePublisherAccessControl)
+3. **Register, publish, and enable access** — call three MCP tools in this order: `register_agent` → `publish_agent_version` → `update_publisher_access_control`
 
-> **Tip:** The `register_agent` tool automates the RegisterAgent, PublishAgentVersion, and UpdatePublisherAccessControl API calls. For manual CLI registration, see the detailed API sections below.
+> **Tip:** Each of the three tools makes one API call and returns JSON, with an `error` field if the call fails. After the publish, call `get_agent_version` with the new `version` until `status` is `ACTIVE`; for `VERIFICATION_FAILED`, read `statusMessage`. For steps 1 and 2 you can use `deploy_agent_full_pipeline(..., owner_contact_info="", skip_registry=True)`. Skip its register phase: the registry refuses the version that it sends (see [deploy-agent-workflow.md](./deploy-agent-workflow.md)). For manual CLI registration, see the detailed API sections below.
 
 ## Bedrock AgentCore Deployment Requirements
 
@@ -82,19 +82,16 @@ Bedrock AgentCore runtime names MUST match the pattern: `[a-zA-Z][a-zA-Z0-9_]{0,
 After creating a Bedrock AgentCore runtime, poll for status. The success state is **`READY`** (not `ACTIVE`).
 
 **Status values:**
-- `CREATING` - Runtime is being provisioned
+- `CREATING`, `UPDATING`, `DELETING` - In progress
 - `READY` - **Runtime is ready to serve requests (SUCCESS STATE)**
-- `ACTIVE` - Legacy alias for READY (some API versions return this instead of READY)
-- `FAILED` - Creation failed
-- `STOPPED` - Runtime stopped
-- `DELETE_FAILED` - Deletion failed
+- `CREATE_FAILED`, `UPDATE_FAILED`, `DELETE_FAILED` - Failed; `failureReason` gives the reason
 
 **Polling example:**
 ```bash
 aws bedrock-agentcore-control get-agent-runtime \
   --agent-runtime-id <runtime-id> \
   --region us-east-1 \
-  --query 'status'
+  --query '[status,failureReason]'
 ```
 
 ## IAM Role Trust Policy Requirements
@@ -121,11 +118,11 @@ The AWS Transform Agent Invoke Role (role assumed by AWS Transform to invoke you
 ## IAM Role Permissions (Beyond Trust Policy)
 
 The `AgentCoreExecutionRole` needs these key permissions:
-- **Bedrock**: `bedrock:InvokeModel`, `bedrock:InvokeModelWithResponseStream` on `arn:aws:bedrock:*::foundation-model/*`
+- **Bedrock**: `bedrock:InvokeModel`, `bedrock:InvokeModelWithResponseStream` on `arn:aws:bedrock:*::foundation-model/*` and `arn:aws:bedrock:us-east-1:<account>:*` (the `us.*` model ids are inference profiles in your account)
 - **Bedrock AgentCore**: `bedrock-agentcore:GetWorkloadAccessToken*`
 - **AWS Transform Agentic API**: `transform-agents:*` — required for the agent to call GetAgentInstance, UpdateJobStatus, SendMessage, etc.
 - **ECR**: Image pull permissions (ecr:GetAuthorizationToken, ecr:BatchCheckLayerAvailability, ecr:GetDownloadUrlForLayer, ecr:BatchGetImage)
-- **CloudWatch Logs**: CreateLogGroup, CreateLogStream, PutLogEvents
+- **CloudWatch Logs**: CreateLogGroup, CreateLogStream, PutLogEvents, DescribeLogStreams, DescribeLogGroups (without the last two, no runtime logs appear)
 - **X-Ray**: PutTraceSegments, PutTelemetryRecords
 
 For complete CloudFormation template, see [deployment-pipeline-guide.md](./deployment-pipeline-guide.md).
@@ -152,10 +149,10 @@ The `--metadata` parameter is a JSON object with the following fields:
 |-------|------|----------|-------------|
 | `type` | string | Yes | Agent type: `SUB_AGENT` or `ORCHESTRATOR_AGENT` |
 | `description` | string | Yes | Human-readable description of the agent |
-| `ownerName` | string | Yes | Agent owner/publisher name |
+| `ownerName` | string | Yes | Agent owner/publisher name (at most 30 characters) |
 | `ownerContactInfo` | string | Yes | Contact email or information |
-| `ownerType` | string | Yes | One of: `DIRECT_AGENT`, `MARKETPLACE_AGENT` |
-| `customerConfigurationRequired` | boolean | Yes | `true` if customer must configure; `false` for same-account deployment |
+| `ownerType` | string | Yes | `DIRECT_AGENT` or `MARKETPLACE_AGENT` (`INTERNAL_AGENT` is for agents developed by AWS) |
+| `customerConfigurationRequired` | boolean | Yes | `true` if the customer hosts the agent; `false` if you host it (see below) |
 | `jobOrchestrator` | boolean | **Orchestrators only** | MUST be `true` for orchestrator agents |
 | `jobOrchestratorMetadata` | object | **Orchestrators only** | Chat UI configuration (see below) |
 | `customerConfiguredAgentDependencies` | array | Optional | List of subagent names (only for customer-account deployments) |
@@ -169,7 +166,7 @@ The `--metadata` parameter is a JSON object with the following fields:
 
 ### customerConfigurationRequired
 
-- **`false`**: Agent and dependencies are deployed in the same AWS account as the registry (typical for demos/development)
+- **`false`**: Publisher-hosted. The agent runs on your own Bedrock AgentCore runtime, and you supply `computeConfiguration` when you publish
 - **`true`**: Agent will be deployed in customer's AWS account and requires customer configuration
 
 **Trade-off matrix:**
@@ -177,7 +174,7 @@ The `--metadata` parameter is a JSON object with the following fields:
 | `customerConfigurationRequired` | `computeConfiguration` in publish | `customerConfiguredAgentDependencies` via update |
 |---|---|---|
 | `true` | Blocked — customer provides compute at deployment time | Allowed — declare subagent dependencies |
-| `false` | Allowed — embed runtime ARN in published version | Blocked — no dependency declaration |
+| `false` | Required — embed runtime ARN in published version | Blocked — no dependency declaration |
 
 An orchestrator needing webapp visibility + compute config + subagent dependencies cannot satisfy all three. Choose based on priority:
 - Register with `false` — webapp + compute config, but no declared dependencies (orchestrator still invokes subagents at runtime)
@@ -212,7 +209,7 @@ These MUST be kept in sync with the `discover_subagents()` tool in `tools/orches
 | `chatAgentIdentifier` | string | Yes | Unique identifier for chat routing (use agent name) |
 | `a2aSupported` | boolean | Yes | Whether agent supports Agent-to-Agent protocol |
 
-> **Note:** `UpdateAgent` now supports updating: `description`, `ownerName`, `customerConfiguredAgentDependencies`, `workloadTypes`, `marketplaceMetadata`, `jobOrchestrator`, `jobOrchestratorMetadata`, `deprecated`, `ownerContactInfo`, and `resourceDeletionNotificationEnabled`.
+> **Note:** `UpdateAgent` can change only `customerConfiguredAgentDependencies`, `marketplaceMetadata`, and `deprecated`. Set the other fields correctly when you register: the `update_agent` MCP tool has arguments for some of them, but they return a parameter validation error.
 
 ### Complete Examples
 
@@ -311,26 +308,26 @@ Publishes a new version of an agent, linking it to a Bedrock AgentCore runtime.
 
 ```bash
 aws atxagentregistryexternal publish-agent-version \
-  --name <agent-name> \
-  --version <version-string> \
-  --configuration <json-string> \
+  --cli-input-json file://publish-agent-version.json \
   --endpoint-url https://iad.prod.agent-registry-external.elastic-gumby.ai.aws.dev \
   --region us-east-1
 ```
 
+The file holds `name`, `version`, and `configuration` (see [Complete Example](#complete-example)). Do not use `--version`: it is a global option of the AWS CLI, so the command prints the CLI version, exits 0, and publishes nothing.
+
 ### Configuration Structure
 
-The `--configuration` parameter is a JSON object with nested structures. **All fields below are required unless marked optional.**
+`configuration` is a JSON object with nested structures. **All fields below are required unless marked optional.**
 
 #### Top-Level Fields
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `shortDescription` | string | Yes | Brief description (can be same as registration description) |
-| `computeConfiguration` | object | Yes | Bedrock AgentCore runtime configuration (see below) |
+| `computeConfiguration` | object | If `customerConfigurationRequired` is `false` | Bedrock AgentCore runtime configuration (see below). Omit it if `true`, or the publish is rejected |
 | `agentCard` | object | Yes | Agent metadata card (see [agentCard Structure](#agentcard-structure) below) |
-| `inputPayloadSchema` | object | Yes | JSON schema for input (use `{"type": "object"}` minimal — empty `{}` is rejected) |
-| `outputPayloadSchema` | object | Yes | JSON schema for output (use `{"type": "object"}` minimal — empty `{}` is rejected) |
+| `inputPayloadSchema` | object | Yes | JSON schema for input (minimal: `{"type": "object"}`) |
+| `outputPayloadSchema` | object | Yes | JSON schema for output (minimal: `{"type": "object"}`) |
 | `monitoringType` | string | Yes | Must be `HEALTHCHECK` or `HEARTBEAT` |
 | `notificationsEnabled` | string | Yes | `ENABLED` or `DISABLED` |
 | `objectiveNegotiationPrompt` | string | Yes | Prompt for objective validation (can be empty string) |
@@ -374,7 +371,7 @@ The `--configuration` parameter is a JSON object with nested structures. **All f
 
 #### agentCard Structure
 
-The `agentCard` field describes the agent's identity, capabilities, skills, and provider metadata. It is required by `PublishAgentVersion` (not by `RegisterAgent`). An empty `{}` is rejected by boto3 client-side validation — you must provide at least the required fields. The same validation applies to both orchestrator and subagent cards.
+The `agentCard` field describes the agent's identity, capabilities, skills, and provider metadata. It is required by `PublishAgentVersion` (not by `RegisterAgent`). boto3 does not check the card. The registry checks it when you publish: a card that lacks a required field gets a `ValidationException`. The same validation applies to both orchestrator and subagent cards.
 
 ##### Top-Level agentCard Fields
 
@@ -400,21 +397,21 @@ The `capabilities` object contains boolean flags and a required `extensions` arr
 | `restartable` | boolean | Yes | Whether the agent can be restarted |
 | `a2aSupported` | boolean | Yes | Whether agent supports Agent-to-Agent protocol |
 | `legacyDashboard` | boolean | Yes | Legacy dashboard support flag |
-| `allowChatWhenJobTerminated` | boolean | Yes | Whether users can chat with the agent after the job is terminated |
 | `legacyTaskLink` | boolean | Yes | Legacy task link support flag |
 | `webAppV2` | boolean | Yes | Web app v2 support flag |
 | `legacyRestartable` | boolean | Yes | Legacy restartable support flag |
+| `allowChatWhenJobTerminated` | boolean | Yes | Whether users can chat with the agent after the job is terminated |
 | `chatFileUpload` | boolean | No | Whether users can upload files directly via chat | 
 | `streaming` | boolean | No | Whether AWS Transform streams turns to this agent live (see note) |
 | `extensions` | array | Yes | Required extensions (see below) |
 
 > **`streaming` must match the server.** Set `capabilities.streaming: true` only when the agent's
 > server actually runs the streaming path, i.e. `AgentRuntimeServer` is given a `StreamingConfig`
-> (the scaffolding default — the `StreamingConfig()` in the agent's entry point; see `streaming.md`). If the card says
+> (the `StreamingConfig()` in the agent's entry point; see `streaming.md`). If the card says
 > `true` but the server has no `StreamingConfig`, the platform streams to an agent that answers
-> `message/stream` with HTTP 404, so the turn fails. If the card is `false` (or the flag is absent),
-> the platform uses the buffered path even when the server could stream. New agents are scaffolded
-> with both on; a buffered-only agent sets both off. See `streaming.md`.
+> `message/stream` with JSON-RPC error -32601, so the turn fails. If the card is `false` (or the flag is absent),
+> the platform uses the buffered path even when the server could stream. The orchestrator scaffold
+> has both on; the subagent scaffold has both off, so set `"streaming": false` on its card.
 
 ##### Required Extensions
 
@@ -487,13 +484,15 @@ Example `cti` contact entry:
       {
         "connectorTypeId": "platform|s3|1",
         "displayName": "Platform S3 Managed Policy Connector",
-        "required": true,
+        "required": false,
         "description": "S3 bucket for storing transformation artifacts"
       }
     ]
   }
 }
 ```
+
+The platform S3 connector (`platform|s3|1`) works without this entry: `"connectors": []` is enough. See [connectors.md](./connectors.md).
 
 Connector entry fields:
 
@@ -600,7 +599,7 @@ For `SKILL_REGISTRY` sources, the referenced skill must exist and the caller mus
 
 ##### Minimal agentCard Example
 
-The minimum structure that passes boto3 and server-side validation (works for both orchestrators and subagents):
+The minimum structure that passes the registry's validation (for orchestrators and subagents; `streaming` must match the server):
 
 ```json
 {
@@ -616,8 +615,8 @@ The minimum structure that passes boto3 and server-side validation (works for bo
       "legacyDashboard": false,
       "legacyTaskLink": false,
       "webAppV2": true,
-      "allowChatWhenJobTerminated": false,
       "legacyRestartable": false,
+      "allowChatWhenJobTerminated": false,
       "extensions": [
         {
           "name": "Agent Provider",
@@ -671,12 +670,12 @@ The minimum structure that passes boto3 and server-side validation (works for bo
     "capabilities": {
       "restartable": true,
       "a2aSupported": true,
-      "streaming": true,
+      "streaming": false,
       "legacyDashboard": false,
       "legacyTaskLink": false,
       "webAppV2": true,
-      "allowChatWhenJobTerminated": false,
       "legacyRestartable": false,
+      "allowChatWhenJobTerminated": false,
       "extensions": [
         {
           "name": "Agent Provider",
@@ -738,8 +737,8 @@ An orchestrator card showing subagent dependencies, connectors, and owner metada
       "legacyDashboard": true,
       "legacyTaskLink": false,
       "webAppV2": true,
-      "allowChatWhenJobTerminated": false,
       "legacyRestartable": false,
+      "allowChatWhenJobTerminated": false,
       "extensions": [
         {
           "name": "Agent Provider",
@@ -802,12 +801,12 @@ An orchestrator card showing subagent dependencies, connectors, and owner metada
 
 Key differences from the minimal subagent card:
 - **Agent Dependencies** lists all subagents the orchestrator invokes at runtime
-- **Agent Connectors** declares connector types customers need to configure
+- **Agent Connectors** declares the connector types that the agent uses
 - **`legacyDashboard: true`** enables the legacy dashboard view for this orchestrator
 
 #### JSON Schema Examples
 
-For minimal setup, use a basic type declaration (empty `{}` is rejected by boto3):
+For minimal setup, use a basic type declaration:
 ```json
 {
   "inputPayloadSchema": {"type": "object"},
@@ -840,17 +839,19 @@ For proper schemas (recommended for production):
 
 ### Complete Example
 
-```bash
-aws atxagentregistryexternal publish-agent-version \
-  --name code-analysis-agent \
-  --version 1.0.0 \
-  --configuration '{
+Save this as `publish-agent-version.json`. Replace the placeholder with the `agentCard` object from the [Minimal agentCard Example](#minimal-agentcard-example), use your agent name as its `id`, and set `streaming` to `false` for a subagent without a `StreamingConfig`. Then run the command from the API signature above.
+
+```json
+{
+  "name": "code-analysis-agent",
+  "version": "1.0.0",
+  "configuration": {
     "shortDescription": "Analyzes code structure and dependencies",
     "computeConfiguration": {
       "provisionedComputeConfiguration": {
         "agentCoreConfiguration": {
           "atxAccessRoleArn": "arn:aws:iam::111122223333:role/AWSTransformAgentInvokeRole",
-          "runtimeArn": "arn:aws:bedrock-agentcore:us-east-1:111122223333:runtime/code_analysis_agent-ABC123",
+          "runtimeArn": "arn:aws:bedrock-agentcore:us-east-1:111122223333:runtime/code_analysis_agent_v1-AbCdE12345",
           "qualifier": "DEFAULT"
         }
       }
@@ -867,84 +868,26 @@ aws atxagentregistryexternal publish-agent-version \
         "recoveryWaitTimeSeconds": 60
       }
     }
-  }' \
-  --endpoint-url https://iad.prod.agent-registry-external.elastic-gumby.ai.aws.dev \
-  --region us-east-1
+  }
+}
 ```
 
 ### Python Example
 
-```python
-configuration = {
-    "shortDescription": "Analyzes code structure and dependencies",
-    "computeConfiguration": {
-        "provisionedComputeConfiguration": {
-            "agentCoreConfiguration": {
-                "atxAccessRoleArn": f"arn:aws:iam::{account_id}:role/AWSTransformAgentInvokeRole",
-                "runtimeArn": runtime_arn,
-                "qualifier": "DEFAULT"
-            }
-        }
-    },
-    "agentCard": { "...see Minimal agentCard Example above..." },
-    "inputPayloadSchema": {"type": "object"},
-    "outputPayloadSchema": {"type": "object"},
-    "monitoringType": "HEALTHCHECK",
-    "notificationsEnabled": "ENABLED",
-    "objectiveNegotiationPrompt": "",
-    "agentResiliencyConfiguration": {
-        "partnerControllerRetryWindowMinutes": 6,
-        "agentRecoveryConfiguration": {
-            "recoveryWaitTimeSeconds": 60
-        }
-    }
-}
+With the imports and the `client` from the RegisterAgent example, and the same file:
 
-client.publish_agent_version(
-    name='code-analysis-agent',
-    version='1.0.0',
-    configuration=configuration
-)
+```python
+with open('publish-agent-version.json') as f:
+    client.publish_agent_version(**json.load(f))
 ```
 
 ## Agent Visibility Levels
 
-Agents have three visibility levels that control who can access them:
-
-| Visibility | Access Model | Transition |
-|-----------|-------------|-----------|
-| `RESTRICTED` (default) | Only explicitly allowlisted accounts | Starting state for all agents |
-| `AWS_PUBLIC` | All internal AWS accounts get automatic access; external accounts must be allowlisted | `RESTRICTED → AWS_PUBLIC` (self-service, one-way) |
-| `PUBLIC` | All accounts have access (requires Marketplace productId) | `AWS_PUBLIC → PUBLIC` or `RESTRICTED → PUBLIC` (one-way) |
-
-Transitions are **one-way toward broader access** — you cannot narrow visibility once promoted.
-
-### Promoting to AWS_PUBLIC
-
-Only agents with `ownerType: INTERNAL_AGENT` can be promoted to `AWS_PUBLIC`. Use the `update_agent` MCP tool:
-
-```python
-update_agent(name="my-agent", visibility="AWS_PUBLIC")
-```
-
-Or via CLI:
-
-```bash
-aws atxagentregistryexternal update-agent \
-  --name my-agent \
-  --visibility AWS_PUBLIC \
-  --endpoint-url https://iad.prod.agent-registry-external.elastic-gumby.ai.aws.dev \
-  --region us-east-1
-```
-
-After promotion:
-- All internal AWS accounts automatically have access — no `update-publisher-access-control` needed for them
-- External (non-AWS) accounts can still be explicitly allowlisted via `update-publisher-access-control`
-- Attempting to allowlist an internal account on an AWS_PUBLIC agent is a no-op (returns success)
+Agents are created as `RESTRICTED`: only accounts that you grant access can use them. No registry operation sets another visibility, so grant access account by account with `UpdatePublisherAccessControl`.
 
 ## UpdatePublisherAccessControl API
 
-Controls which AWS accounts can access your agent. For `RESTRICTED` agents, this is **REQUIRED** to make agents visible, even in same-account scenarios. For `AWS_PUBLIC` agents, this is only needed to grant access to external (non-AWS) accounts.
+Controls which AWS accounts can access your agent. This is **REQUIRED** to make agents visible, even in same-account scenarios.
 
 ### API Signature
 
@@ -998,6 +941,7 @@ RUNTIME_ARN=$(aws bedrock-agentcore-control create-agent-runtime \
   --agent-runtime-artifact '{"containerConfiguration":{"containerUri":"<ecr-uri>"}}' \
   --role-arn arn:aws:iam::<account>:role/AgentCoreExecutionRole \
   --network-configuration '{"networkMode":"PUBLIC"}' \
+  --environment-variables '{"STAGE":"prod","REGION":"us-east-1"}' \
   --region us-east-1 \
   --query 'agentRuntimeArn' \
   --output text)
@@ -1006,7 +950,7 @@ RUNTIME_ARN=$(aws bedrock-agentcore-control create-agent-runtime \
 aws bedrock-agentcore-control get-agent-runtime \
   --agent-runtime-id <runtime-id> \
   --region us-east-1 \
-  --query 'status'
+  --query '[status,failureReason]'
 
 # 3. Register agent
 aws atxagentregistryexternal register-agent \
@@ -1022,28 +966,9 @@ aws atxagentregistryexternal register-agent \
   --endpoint-url https://iad.prod.agent-registry-external.elastic-gumby.ai.aws.dev \
   --region us-east-1
 
-# 4. Publish version
+# 4. Publish version (put $RUNTIME_ARN into the file, see the PublishAgentVersion Complete Example)
 aws atxagentregistryexternal publish-agent-version \
-  --name code-analysis-agent \
-  --version 1.0.0 \
-  --configuration '{
-    "shortDescription": "Analyzes code structure",
-    "computeConfiguration": {
-      "provisionedComputeConfiguration": {
-        "agentCoreConfiguration": {
-          "atxAccessRoleArn": "arn:aws:iam::<account>:role/AWSTransformAgentInvokeRole",
-          "runtimeArn": "'$RUNTIME_ARN'",
-          "qualifier": "DEFAULT"
-        }
-      }
-    },
-    "monitoringType": "HEALTHCHECK",
-    "notificationsEnabled": "ENABLED",
-    "objectiveNegotiationPrompt": "",
-    "agentCard": { "...see Minimal agentCard Example above..." },
-    "inputPayloadSchema": {"type": "object"},
-    "outputPayloadSchema": {"type": "object"}
-  }' \
+  --cli-input-json file://publish-agent-version.json \
   --endpoint-url https://iad.prod.agent-registry-external.elastic-gumby.ai.aws.dev \
   --region us-east-1
 
@@ -1058,31 +983,7 @@ aws atxagentregistryexternal update-publisher-access-control \
 
 ### For Orchestrators
 
-Same workflow as subagents, but with different metadata in step 3:
-
-```bash
-# 3. Register orchestrator (note the additional fields)
-aws atxagentregistryexternal register-agent \
-  --name modernization-orchestrator \
-  --metadata '{
-    "type": "ORCHESTRATOR_AGENT",
-    "description": "Coordinates code modernization",
-    "ownerName": "my-team",
-    "ownerContactInfo": "team@example.com",
-    "ownerType": "DIRECT_AGENT",
-    "customerConfigurationRequired": false,
-    "jobOrchestrator": true,
-    "jobOrchestratorMetadata": {
-      "chatUILabel": "Code Modernization Orchestrator",
-      "chatAgentIdentifier": "modernization-orchestrator",
-      "a2aSupported": true
-    }
-  }' \
-  --endpoint-url https://iad.prod.agent-registry-external.elastic-gumby.ai.aws.dev \
-  --region us-east-1
-
-# ... continue with publish-agent-version and update-publisher-access-control
-```
+Same workflow as subagents, but with the metadata from [Registering an Orchestrator](#registering-an-orchestrator) in step 3.
 
 ## DeregisterAgent API
 
@@ -1153,10 +1054,10 @@ result = deregister_agent(name="code-analysis-agent", force=True)
 | `ValidationException: agentRuntimeName must match [a-zA-Z][a-zA-Z0-9_]{0,47}` | Runtime name contains hyphens or invalid characters | Use underscores instead of hyphens: `my_agent` not `my-agent` |
 | `AccessDeniedException: unable to assume the Access Role` | IAM role trust policy doesn't match registry endpoint | Update trust policy to include correct service principal (`prod.us-east-1.compute.elastic-gumby.aws.internal` for prod) |
 | `ConflictException: Agent already exists` | Agent name already registered | Use `publish-agent-version` to publish a new version instead of `register-agent` |
-| `Cannot start job without orchestrator agent` | Orchestrator not registered or access not enabled | Re-register with `jobOrchestrator: true` and run `update-publisher-access-control` |
-| Runtime status stuck in `CREATING` | Container image issues or role permissions | Check CloudWatch logs for the runtime, verify execution role permissions |
+| `Cannot start job without orchestrator agent` | Orchestrator not registered or access not enabled | Register with `jobOrchestrator: true`, publish a version, and run `update-publisher-access-control`. `UpdateAgent` cannot set `jobOrchestrator`: use a new agent name, or deregister the agent first |
+| Runtime status `CREATE_FAILED`, or stuck in `CREATING` | Container image issues or role permissions | Read `failureReason` in `get-agent-runtime`, check CloudWatch logs for the runtime, verify execution role permissions |
 | `Invalid parameter: monitoringType DEFAULT` | Wrong monitoringType value | Use `HEALTHCHECK` or `HEARTBEAT`, not `DEFAULT` |
-| `Agent marked as customer configurable, compute configuration cannot be provided` | `customerConfigurationRequired: true` with `computeConfiguration` in publish | Omit `computeConfiguration`; use `publish-agent-version` from `agent-builder-mcp-aws-transform` |
+| `Agent marked as customer configurable, compute configuration cannot be provided` | `customerConfigurationRequired: true` with `computeConfiguration` in publish | Omit `computeConfiguration` |
 | Chat input never enables / zero invocations | Wrong role used in registration | Use `AWSTransformAgentInvokeRole`, not `AgentCoreExecutionRole` |
 
 ## Verification Commands
@@ -1173,10 +1074,9 @@ aws atxagentregistryexternal get-agent \
   --endpoint-url https://iad.prod.agent-registry-external.elastic-gumby.ai.aws.dev \
   --region us-east-1
 
-# Get specific agent version
+# Get specific agent version (leave out "version" for the latest active version)
 aws atxagentregistryexternal get-agent-version \
-  --name <agent-name> \
-  --version <version> \
+  --cli-input-json '{"name": "<agent-name>", "version": "<version>"}' \
   --endpoint-url https://iad.prod.agent-registry-external.elastic-gumby.ai.aws.dev \
   --region us-east-1
 
@@ -1207,8 +1107,8 @@ aws atxagentregistryexternal deregister-agent \
 
 For API-specific details, always use the MCP search tools:
 - `keyword_search("register agent")` - General registration guidance
-- `search_by_source("RegisterAgent", "api")` - RegisterAgent API reference
-- `search_by_source("PublishAgentVersion", "api")` - PublishAgentVersion API reference
-- `search_by_source("UpdatePublisherAccessControl", "api")` - Access control API reference
+- `search_by_source("RegisterAgent", "registry-api")` - RegisterAgent API reference
+- `search_by_source("PublishAgentVersion", "registry-api")` - PublishAgentVersion API reference
+- `search_by_source("UpdatePublisherAccessControl", "registry-api")` - Access control API reference
 
 **Grounding requirement:** Only answer based on search results. If specific information isn't found, refer users to the AWS Transform Developer Guide or their Solutions Architect.
