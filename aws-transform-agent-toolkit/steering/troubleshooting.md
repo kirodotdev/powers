@@ -112,7 +112,7 @@ In `agent-builder-mcp-aws-transform` 1.1.4 and older, `deploy_agent_full_pipelin
 ### 14. Compute Configuration Rejected for customerConfigurationRequired
 
 **Symptom:** `Agent marked as customer configurable, compute configuration cannot be provided`.
-**Fix:** Call the `publish_agent_version` MCP tool with a `configuration` that has no `computeConfiguration` key. The tool sends the configuration unchanged.
+**Fix:** Call the `publish_agent_version` MCP tool with a `configuration` that has no `computeConfiguration` key. The tool does not add one.
 
 ### 15. Stale Registration After Redeploy
 
