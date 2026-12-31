@@ -305,7 +305,7 @@ client.register_agent(
 
 Publishes a new version of an agent, linking it to a Bedrock AgentCore runtime.
 
-> **Tip:** To publish a new version without manual CLI commands, use the `publish_agent_version` MCP tool. It fetches the existing version's config, applies optional overrides (runtimeArn, atxAccessRoleArn), and publishes in a single call. Requires only the agent name and new version number.
+> **Tip:** To publish without manual CLI commands, use the MCP tool `publish_agent_version(name, version, configuration)`. It needs the full configuration and copies nothing from an earlier version. For a new version, read `configuration` with `get_agent_version`, change it (also `agentCard.version`), add `allowChatWhenJobTerminated` to the card if it is missing, remove `stopAgentConfiguration` if it is empty, and publish it.
 
 ### API Signature
 
@@ -400,6 +400,7 @@ The `capabilities` object contains boolean flags and a required `extensions` arr
 | `restartable` | boolean | Yes | Whether the agent can be restarted |
 | `a2aSupported` | boolean | Yes | Whether agent supports Agent-to-Agent protocol |
 | `legacyDashboard` | boolean | Yes | Legacy dashboard support flag |
+| `allowChatWhenJobTerminated` | boolean | Yes | Whether users can chat with the agent after the job is terminated |
 | `legacyTaskLink` | boolean | Yes | Legacy task link support flag |
 | `webAppV2` | boolean | Yes | Web app v2 support flag |
 | `legacyRestartable` | boolean | Yes | Legacy restartable support flag |
@@ -615,6 +616,7 @@ The minimum structure that passes boto3 and server-side validation (works for bo
       "legacyDashboard": false,
       "legacyTaskLink": false,
       "webAppV2": true,
+      "allowChatWhenJobTerminated": false,
       "legacyRestartable": false,
       "extensions": [
         {
@@ -673,6 +675,7 @@ The minimum structure that passes boto3 and server-side validation (works for bo
       "legacyDashboard": false,
       "legacyTaskLink": false,
       "webAppV2": true,
+      "allowChatWhenJobTerminated": false,
       "legacyRestartable": false,
       "extensions": [
         {
@@ -735,6 +738,7 @@ An orchestrator card showing subagent dependencies, connectors, and owner metada
       "legacyDashboard": true,
       "legacyTaskLink": false,
       "webAppV2": true,
+      "allowChatWhenJobTerminated": false,
       "legacyRestartable": false,
       "extensions": [
         {
