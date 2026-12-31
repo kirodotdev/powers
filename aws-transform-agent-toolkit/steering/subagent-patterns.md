@@ -136,7 +136,7 @@ def main():
 
         # Define subagent class INSIDE agent_factory (module-level hangs in containers)
         class MySubagent(AsyncBaseSubagent):
-            pass
+            pass  # REQUIRED: the method from "process_message_async Override" (below)
 
         return MySubagent(
             system_prompt="You are a specialized subagent for infrastructure analysis...",
@@ -146,6 +146,8 @@ def main():
         )
 
     logger.info("Starting Agent Runtime Server...")
+    # This server is buffered: set capabilities.streaming: false on the agent card. To stream
+    # instead, see "Subagents" in streaming.md.
     server = AgentRuntimeServer(
         agent_factory=agent_factory,
         host=args.host,
@@ -173,7 +175,7 @@ if __name__ == "__main__":
 For more control, create a custom agent factory with custom tools:
 
 ```python
-from my_custom_subagent.custom_tools import parse_terraform_config, validate_security_rules
+from custom_subagent_tools import parse_terraform_config, validate_security_rules  # Step 3
 
 
 def agent_factory(mcp_client, storage_dir=None):
@@ -181,7 +183,7 @@ def agent_factory(mcp_client, storage_dir=None):
     from agent_builder_sdk.base_subagent.base_subagent import AsyncBaseSubagent
     
     class MySubagent(AsyncBaseSubagent):
-        pass
+        pass  # the same override as in Step 4
 
     return MySubagent(
         system_prompt="You are a specialized infrastructure analysis subagent...",
@@ -194,18 +196,18 @@ def agent_factory(mcp_client, storage_dir=None):
 
 ### Step 5: Local Testing
 
-Set up environment variables and test your subagent:
+Set up environment variables and test your subagent, with the ids and the token of a real job:
 
 ```bash
-# Required environment variables
+# Required environment variables (plus AWS credentials that allow Bedrock calls and transform-agents:*)
 export WORKSPACE_ID=your-workspace-id
 export JOB_ID=your-job-id
 export AGENT_INSTANCE_ID=your-agent-instance-id
 export AUTHORIZATION_TOKEN=your-token
-export QT_AGENTIC_API_ENDPOINT=https://iad.prod.agenticapi.elastic-gumby.ai.aws.dev
+export STAGE=prod
 export AWS_REGION=us-east-1
 
-# Start local server for API testing
+# Start local server for API testing. Send the same curl requests as in orchestrator-patterns.md, Step 5
 python src/my_custom_subagent/my_subagent_cli.py \
   --binary-location agent-builder-agentic-mcp
 ```
@@ -216,8 +218,8 @@ python src/my_custom_subagent/my_subagent_cli.py \
 |---------|-------------|----------|
 | **Base Class** | `AsyncBaseOrchestrator` | `AsyncBaseSubagent` |
 | **Server** | AgentRuntimeServer + delayed_timeout | AgentRuntimeServer + delayed_timeout |
-| **Visibility** | PUBLIC (in webapp chat) | RESTRICTED (orchestrator-invoked) |
-| **Status Management** | Automatic (queue manages) | Manual (must set COMPLETED/FAILED) |
+| **Visibility** | RESTRICTED: grant accounts access. `jobOrchestrator: true` offers it in the webapp chat | RESTRICTED: grant accounts access. Orchestrator-invoked |
+| **Status Management** | Automatic (the server sets RUNNING and STOPPED) | Manual (must set COMPLETED/FAILED) |
 | **State** | Stateful (episodic memory) | Stateless (no memory between requests) |
 | **MCP Client** | Optional (disable if A2A-only) | Optional (disable if using @tool functions) |
 
@@ -238,9 +240,8 @@ my-subagent/
 │   └── s3_tools.py          # Direct S3 upload/download: the agent's own buckets, never the customer's
 ├── prompts/
 │   └── subagent_prompt.md   # CUSTOMIZE: domain-specific system prompt
-├── requirements.txt
-├── Dockerfile
-└── .bedrock_agentcore.yaml
+├── requirements.txt         # Your own packages; the Dockerfile installs the SDK
+└── Dockerfile
 ```
 
 ## Dockerfile (REQUIRED — do NOT scaffold from scratch)
@@ -253,48 +254,43 @@ A minimal Dockerfile will fail on first invocation — see [orchestrator-pattern
 
 ### CRITICAL: AgentRuntimeServer, NOT StatelessAgentRuntimeServer
 
-`StatelessAgentRuntimeServer` has a hard 28s `asyncio.timeout` around the entire `process_message` call. Any tool blocking longer (like `poll_hitl_response` waiting for user input) gets killed silently. Use `AgentRuntimeServer` with `delayed_timeout=3600` — it acks after 28s and continues processing in the background.
+`StatelessAgentRuntimeServer` has a hard 28s `asyncio.timeout` around the entire `process_message` call. A turn that takes longer (like `poll_hitl_response` waiting for user input) is cancelled, and the caller gets an error reply. Use `AgentRuntimeServer` with `delayed_timeout=3600` — it acks after 28s and continues processing in the background.
 
 ### Subagent Class Defined INSIDE agent_factory
 
-Module-level subclasses of `AsyncBaseSubagent` hang in production containers. Always define the subagent class inside the `agent_factory()` function:
-
-```python
-def agent_factory(mcp_client, storage_dir=None):
-    class MySubagent(AsyncBaseSubagent):
-        async def process_message_async(self, request):
-            # ... handle message
-            pass
-    return MySubagent(mcp_clients=[mcp_client] if mcp_client else None)
-```
+Module-level subclasses of `AsyncBaseSubagent` hang in production containers. Always define the subagent class inside the `agent_factory()` function, as in Step 4.
 
 ### process_message_async Override
 
-The SDK queue handler passes `ProcessMessageRequest` objects, but the base class expects `str`. The override must:
-1. Handle `ProcessMessageRequest` type (extract `.message`)
-2. Extract text from A2A dict format (`parts[0].text`)
-3. Call `self._process_message(message)` with the extracted string
-4. Manually set COMPLETED or FAILED via `get_agent_instance_manager().update_status()` with `agentOutput={"serializedPayload": json.dumps(...)}`
-
-The override must extract the text and set final status:
+The base class answers the message but does not set COMPLETED or FAILED, so an orchestrator that polls the subagent waits forever. The override must:
+1. Extract the text: `request.message` is a string, the JSON text of the A2A parts list. A HITL notification is plain text: leave it to the base class
+2. Call `self._process_message(text)`
+3. Set COMPLETED with `agent_output`, or FAILED with a reason
+4. Return the result: the server reads the reply text from it
 
 ```python
+# At the top of the file (not in the class body)
+import json
+from agent_builder_sdk.agentic_framework.agent_lifecycle import get_agent_instance_manager
+
+
+# In the class, inside agent_factory()
 async def process_message_async(self, request):
-    if hasattr(request, 'message'):
-        msg = request.message
-    else:
-        msg = request
-    if isinstance(msg, dict):
-        text = msg.get("parts", [{}])[0].get("text", str(msg))
-    else:
-        text = str(msg)
+    if not request.message.startswith("["):  # "HITL Task <id> is submitted"
+        return await super().process_message_async(request)
+    manager = get_agent_instance_manager()
     try:
+        text = "\n".join(p["text"] for p in json.loads(request.message) if "text" in p)
         result = await self._process_message(text)
-        self.get_agent_instance_manager().update_status(
-            "COMPLETED", agentOutput={"serializedPayload": json.dumps({"response": result})}
+        manager.update_status(
+            manager.agent_instance_id,
+            "COMPLETED",
+            agent_output={"serializedPayload": json.dumps({"response": str(result)})},
         )
+        return result
     except Exception as e:
-        self.get_agent_instance_manager().update_status("FAILED", statusReason=str(e))
+        manager.set_failed(manager.agent_instance_id, reason=str(e))
+        raise
 ```
 
 ### HITL AutoForm Pattern
@@ -302,7 +298,7 @@ async def process_message_async(self, request):
 The orchestrator passes `step_id` in the A2A message. The subagent:
 1. Extracts `step_id` from the message text
 2. Calls `create_hitl_autoform(step_id, title, description, fields)` — uploads form schema, creates task, starts it, sets step to `PENDING_HUMAN_INPUT`
-3. Calls `poll_hitl_response(hitl_task_id)` — polls until SUBMITTED, downloads response artifact, closes task
+3. Calls `poll_hitl_response(hitl_task_id)` — polls until SUBMITTED or CLOSED, downloads response artifact, closes task if it is still open
 4. Processes the user's input with domain-specific tools
 
 The `description` field in HITL tasks has a max length of 1024 characters — truncate before passing.
@@ -319,7 +315,7 @@ The tool needs a `step_id` of the job plan. A subagent gets it from its orchestr
 # WRONG
 MySubagent(mcp_client=mcp_client)
 # CORRECT
-MySubagent(mcp_clients=[mcp_client] if mcp_client else None)
+MySubagent(system_prompt=system_prompt, model_id=model_id, mcp_clients=[mcp_client] if mcp_client else None)
 ```
 
 ### Cross-Region Inference Profile Required
@@ -331,9 +327,9 @@ Use `model_id="us.anthropic.claude-sonnet-4-5-20250929-v1:0"` — bare model IDs
 | Error | Cause | Fix |
 |-------|-------|-----|
 | `Agent processing timed out after 28 seconds` | Using `StatelessAgentRuntimeServer` | Switch to `AgentRuntimeServer` with `delayed_timeout=3600` |
-| Never reaches COMPLETED | Missing `update_status()` | Set COMPLETED with `agentOutput` in `process_message_async` |
-| Orchestrator can't get response | Bad `agentOutput` format | Include `serializedPayload` as JSON string |
-| Message processing fails | A2A format not extracted | Handle `ProcessMessageRequest` + dict in override |
+| Never reaches COMPLETED | Missing `update_status()` | Set COMPLETED with `agent_output` in `process_message_async` |
+| Orchestrator can't get response | Bad `agent_output` format | Include `serializedPayload` as JSON string |
+| Model gets raw JSON | A2A parts not extracted | Join the `text` of the parts in `request.message` in the override |
 | Constructor hangs in container | Module-level subclass | Define class inside `agent_factory()` |
 | `unexpected keyword argument 'mcp_client'` | Singular not plural | Use `mcp_clients=[client]` or `None` |
 | HITL display_report fails | Description exceeds 1024 chars | Truncate to < 1024 chars |
