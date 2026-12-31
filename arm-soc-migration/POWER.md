@@ -79,13 +79,16 @@ When you [install this Power](https://kiro.dev/docs/powers/installation/), Kiro 
   "mcpServers": {
     "arm-mcp-server": {
       "command": "docker",
-      "args": ["run", "--rm", "-i", "--pull=always", "armlimited/arm-mcp:latest"],
+      "args": ["run", "--rm", "-i", "--pull=always", "--env", "FASTMCP_LOG_LEVEL", "armlimited/arm-mcp:latest"],
+      "env": {"FASTMCP_LOG_LEVEL": "ERROR"},
       "disabled": false,
       "autoApprove": ["knowledge_base_search"]
     }
   }
 }
 ```
+
+Kiro sets `FASTMCP_LOG_LEVEL` for the Docker process. The `--env` flag passes it into the container. The default here is `ERROR`. For more detail while troubleshooting, change it to `INFO` and restart the server.
 
 Only `knowledge_base_search` is listed for automatic approval. Kiro can still ask for approval in an untrusted workspace and controls shell permissions separately. When upgrading, remove obsolete tool entries from any manual copy of the configuration and reconnect the server.
 
