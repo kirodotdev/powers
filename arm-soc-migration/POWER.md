@@ -50,7 +50,7 @@ Before beginning any migration work, you must specify:
 
 ### Installation
 
-The Arm MCP Server runs as a Docker container, providing a consistent and isolated environment.
+This power uses Arm MCP Server 4.0.0 or later for documentation search and skill instructions. Docker runs the server. Kiro runs any approved analysis commands in its own shell, so open the project where Kiro can read the source files.
 
 #### Docker Installation
 
@@ -72,52 +72,29 @@ If Docker is not installed:
 
 **Step 2: Configure Kiro MCP Settings**
 
-The Arm MCP Server is configured in Kiro's MCP configuration file. This power includes a pre-configured `mcp.json` that uses Docker.
+When you [install this Power](https://kiro.dev/docs/powers/installation/), Kiro registers the server from the bundled `mcp.json`. The configuration below is for reference. If you already configured Arm MCP manually, check for duplicate servers.
 
 ```json
 {
   "mcpServers": {
     "arm-mcp-server": {
       "command": "docker",
-      "args": ["run", "--rm", "-i", "--pull=always", "armlimited/arm-mcp:latest"],
-      "env": {
-        "FASTMCP_LOG_LEVEL": "ERROR",
-        "ARM_MCP_CACHE_DIR": "~/.cache/arm-mcp",
-        "ARM_MCP_TIMEOUT": "30"
-      },
+      "args": ["run", "--rm", "-i", "--pull=always", "--env", "FASTMCP_LOG_LEVEL", "armlimited/arm-mcp:latest"],
+      "env": {"FASTMCP_LOG_LEVEL": "ERROR"},
       "disabled": false,
-      "autoApprove": ["knowledge_base_search", "sysreport_instructions"],
-      "disabledTools": ["migrate_ease_scan"]
+      "autoApprove": ["knowledge_base_search"]
     }
   }
 }
 ```
 
-**Configuration Options Explained:**
-- `command`: Uses Docker to run the containerized MCP server
-- `args`: 
-  - `run`: Start a new container
-  - `--rm`: Automatically remove container when it exits
-  - `-i`: Keep STDIN open for interactive communication
-  - `--pull=always`: Always pull the latest image before running
-  - `armlimited/arm-mcp:latest`: Official Arm MCP Docker image
-- `env.FASTMCP_LOG_LEVEL`: Reduces logging verbosity (set to "DEBUG" for troubleshooting)
-- `env.ARM_MCP_CACHE_DIR`: Directory for caching Arm documentation and embeddings
-- `env.ARM_MCP_TIMEOUT`: Server timeout in seconds
-- `autoApprove`: Tools that don't require user confirmation (safe read-only operations)
-- `disabledTools`: Tools disabled for safety (migrate_ease_scan requires careful manual review)
+Kiro sets `FASTMCP_LOG_LEVEL` for the Docker process. The `--env` flag passes it into the container. The default here is `ERROR`. For more detail while troubleshooting, change it to `INFO` and restart the server.
+
+Only `knowledge_base_search` is listed for automatic approval. Kiro can still ask for approval in an untrusted workspace and controls shell permissions separately. When upgrading, remove obsolete tool entries from any manual copy of the configuration and reconnect the server.
 
 **Step 3: First Run**
 
-The Docker image will be automatically pulled when you first use this power. The `--pull=always` flag ensures you always have the latest version.
-
-**First-time usage will:**
-1. Pull the `armlimited/arm-mcp:latest` Docker image from Docker Hub
-2. Start the container with MCP server
-3. Initialize Arm knowledge base and embeddings
-4. Connect to Kiro automatically
-
-**Note:** The first launch may take 1-2 minutes as Docker downloads the image (~500MB). Subsequent launches are much faster as the image is cached locally.
+Docker checks `armlimited/arm-mcp:latest` at each startup. The first download can take longer. If you still see legacy tools, confirm the image serves Arm MCP Server 4.0.0 or later and reconnect the server.
 
 **Optional: Pre-pull the Docker Image**
 
@@ -128,48 +105,15 @@ docker pull armlimited/arm-mcp:latest
 
 #### Build Custom Docker Image (Advanced)
 
-If you need to customize the Docker image:
-```bash
-# Clone the repository
-git clone https://github.com/mcp/arm/arm-mcp
-cd arm-mcp
-
-# Build for your platform
-docker build -f mcp-local/Dockerfile -t arm-mcp:custom mcp-local
-
-# Update mcp.json to use your custom image
-# Change "armlimited/arm-mcp:latest" to "arm-mcp:custom"
-```
+For local development, follow the [Arm MCP local build instructions](https://github.com/arm/mcp/blob/main/CONTRIBUTING.md#quick-local-development-builds). In `mcp.json`, replace the image with your local tag and remove `--pull=always` so Docker can use it.
 
 #### Verifying Installation
 
-After installation, verify the MCP server is working:
+1. Check that Docker is running with `docker ps`.
+2. In Kiro, verify that `arm-mcp-server` is connected and lists only `knowledge_base_search` as a tool.
+3. Ask Kiro to use `knowledge_base_search` to find Arm documentation about the target CPU and cite the source. Confirm the tool call in the conversation.
 
-**Step 1: Check Docker Image**
-```bash
-docker images | grep arm-mcp
-```
-
-**Step 2: Test Docker Container**
-```bash
-docker run --rm armlimited/arm-mcp:latest --version
-```
-
-**Step 3: Check MCP Server Status in Kiro**
-
-1. Open Kiro → View → MCP Servers (or use Command Palette: "MCP: Show Servers")
-2. Look for "arm-mcp-server" in the list
-3. Status should show green/connected
-4. If red/disconnected, click "Reconnect" or "Restart"
-
-**Step 4: Test MCP Server Tools**
-
-Ask Kiro to test the server:
-```
-"Search the Arm knowledge base for BCM2711 architecture information"
-```
-
-**Step 5: Verify Cross-Compilation Tools (Optional)**
+**Verify Cross-Compilation Tools (Optional)**
 ```bash
 aarch64-linux-gnu-gcc --version
 arm-linux-gnueabihf-gcc --version
@@ -214,7 +158,7 @@ project/
 
 ### Workflow 1: Discovery and Analysis
 
-Identify platform-specific code and architecture differences between source and target SoCs. This workflow scans your codebase for hard-coded addresses, direct register access, and platform-dependent logic, then compares architecture capabilities and identifies HAL requirements.
+Identify platform-specific code and architecture differences between source and target SoCs. Review the source manually for hard-coded addresses, direct register access, and platform-dependent logic. Compare architecture capabilities and identify HAL requirements. Report which files you reviewed and any gaps. Ask before running an automated scanner, even if the request says “scan my codebase”.
 
 For detailed steps and complete examples, load the steering file:
 ```
@@ -248,20 +192,17 @@ For detailed steps and complete examples, load the steering file:
 readSteering: powerName="arm-soc-migration", steeringFile="validation.md"
 ```
 
-## MCP Server Tools
+## Arm documentation and optional analysis
 
-The Arm MCP Server provides these analysis capabilities:
+Use `knowledge_base_search` to look up Arm documentation and compatibility guidance. Ask for the source and target SoCs or obtain system details on the intended host with permission. The local development machine may differ from both targets.
 
-### Architecture Analysis
-- **knowledge_base_search**: Find Arm documentation and compatibility information
-- **check_image**: Verify Docker image architecture support
-- **skopeo**: Inspect container image architectures
-- **mca**: Assembly code performance analysis
+Load a skill only when needed. If your client supports MCP resources or prompts, read `skill://<name>/SKILL.md` or select the matching prompt. Otherwise, [copy the skill directories from the Arm MCP checkout or image](https://github.com/arm/mcp/blob/main/docs/skills.md#installing-the-same-skills-locally) into [Kiro’s skills directory](https://kiro.dev/docs/skills/) at `.kiro/skills/` for this workspace or `~/.kiro/skills/` for all projects. Keep each skill in its own directory, such as `.kiro/skills/arm-container-inspect/SKILL.md`.
 
-### Migration Analysis
-- **sysreport_instructions**: Get system architecture information
+- `arm-container-inspect` checks image tags or digests for the required platform.
+- `arm-assembly-analyze` guides static analysis of assembly for the target CPU.
+- `arm-migrate-ease-scan` offers an optional portability scan. Get explicit approval first, save reports outside the checkout and review the findings against the source. A portability scan cannot verify SoC-specific register maps or peripherals.
 
-**Note:** The `migrate_ease_scan` tool is disabled for this power to ensure manual, careful migration practices.
+Loading a skill supplies instructions. Check prerequisites and run commands in Kiro's shell on the intended checkout. Distinguish manual findings from scanner output and report skipped checks.
 
 ## Migration Constraints
 
@@ -292,8 +233,7 @@ This power enforces strict safety constraints defined in `constraints.md`:
 4. Check Kiro MCP Server panel status
 5. Force pull latest image: `docker pull armlimited/arm-mcp:latest`
 6. Check logs in Kiro: Open MCP Servers panel → click "arm-mcp-server" → view logs
-7. Enable debug logging: Change `"FASTMCP_LOG_LEVEL": "ERROR"` to `"DEBUG"` in `mcp.json`
-8. Restart Kiro
+7. Restart Kiro
 
 ### Cross-Compilation Errors
 
@@ -338,30 +278,10 @@ If you're unable to get the Arm MCP Server working, you can still use this power
 2. **Manual Code Review:** Ask for platform-specific dependency analysis
 3. **Architecture Documentation:** Provide links to SoC datasheets for manual analysis
 
-**Available without MCP:**
-- Migration Planning, Implementation Guidance, Best Practices
-
-**Requires MCP:**
-- Automated Analysis, Performance Profiling, Architecture Comparison
-
-## Configuration
-
-### Automatic Configuration (Recommended)
-
-No additional configuration required — works after MCP server is installed in Kiro.
-
-### Manual Configuration (Advanced Users)
-
-**Environment Variables:**
-- `FASTMCP_LOG_LEVEL`: Set to "ERROR" to reduce MCP server logging (optional)
-- `ARM_MCP_CACHE_DIR`: Custom cache directory (default: ~/.cache/arm-mcp)
-- `ARM_MCP_TIMEOUT`: Server timeout in seconds (default: 30)
-
-**MCP Server Customization:**
-Advanced users can modify `mcp.json` to enable additional tools, adjust auto-approval settings, or modify environment variables.
+Planning, code review and validation can continue with the documentation and tools available to you. Live `knowledge_base_search` calls require a connected server. Locally installed skills can still guide shell commands. Use a separate profiler for runtime measurements.
 
 ---
 **MCP Server:** arm-mcp-server
-**Package:** `arm-mcp-server`
+**Image:** `armlimited/arm-mcp`
 **License**: Apache-2.0
 **Support contact**: mcpserver@arm.com
