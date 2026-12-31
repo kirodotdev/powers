@@ -10,20 +10,20 @@ description: "Field-tested troubleshooting guide for common AWS Transform agent 
 
 | # | Issue | Symptom | Fix |
 |---|-------|---------|-----|
-| 1 | Wrong agent type registered | Shows as ORCHESTRATOR instead of SUB_AGENT | Manual 3-step registration via MCP |
+| 1 | Wrong agent type registered | Orchestrator shows as SUB_AGENT | Set `type: ORCHESTRATOR_AGENT` in the `register_agent` metadata |
 | 2 | MCP credentials not inherited | Auth errors in MCP tools | Add creds to `~/.kiro/settings/mcp.json` env block |
 | 3 | MCP server slow startup | `MCP error -32001: Request timed out` | Retry 2-3 times after config changes |
 | 4 | Relative agent_path | `FileNotFoundError` in `build_agent_image` | Use absolute path |
 | 5 | Workspace MCP overrides power | Power servers disabled | Only use `~/.kiro/settings/mcp.json` for power servers |
-| 6 | Python version mismatch | SDK install fails | Use `/opt/homebrew/bin/python3.11 -m venv .venv` |
+| 6 | Python version mismatch | SDK install fails | Create the venv with Python 3.11, 3.12 or 3.13 |
 | 7 | Publish config gaps | Agent missing resiliency/schemas | Include all required fields (see agent-registration.md) |
-| 8 | agentCard field | A2A Agent Card — required by PublishAgentVersion | Empty `{}` rejected by boto3 — see Minimal agentCard Example in agent-registration.md |
+| 8 | agentCard field | The registry refuses the version | Include all required fields and seven capability flags — see Minimal agentCard Example in agent-registration.md |
 | 9 | Large publish payload | "tool does not exist" error | Publish minimal config first, add fields in later versions |
 | 10 | Orchestrator not in webapp | Agent registered but not visible | Set `jobOrchestrator: true` + `jobOrchestratorMetadata` at registration |
 | 11 | customerConfigurationRequired trade-off | Can't have compute config + dependencies | Choose based on priority (see details) |
 | 12 | Bare model ID fails | `ValidationException: Invocation of model ID...` | Use `us.` prefix (cross-region inference profile) |
-| 13 | agent_factory signature | `takes 1 positional argument but 2 were given` | Add `storage_dir=None` param |
-| 14 | publish_agent_version includes compute | Rejected for `customerConfigurationRequired: true` | Use `publish-agent-version` from `agent-builder-mcp-aws-transform` |
+| 13 | agent_factory signature | `takes 1 positional argument but 2 were given` | Add the `storage_dir=None` and `**kwargs` params |
+| 14 | Published configuration includes compute | Rejected for `customerConfigurationRequired: true` | Omit `computeConfiguration` from the `configuration` you pass to `publish_agent_version` |
 | 15 | Stale registration after redeploy | New runtime gets zero invocations | Publish new version or re-register with `customerConfigurationRequired: false` |
 | 16 | computeConfiguration schema change | Flat `agentRuntimeArn` rejected | Use nested `provisionedComputeConfiguration.agentCoreConfiguration.runtimeArn` |
 | 17 | Expired STS tokens | `get_caller_identity()` fails | Use `TARGET_ACCOUNT_ID` from `.env` |
@@ -33,21 +33,21 @@ description: "Field-tested troubleshooting guide for common AWS Transform agent 
 | 21 | Container reuse stale instance | Subagent COMPLETED without doing work | Re-run job (AWS Transform bug) |
 | 22 | HITL description too long | display_report fails | Truncate to < 1024 chars |
 | 23 | Post-COMPLETED operations fail | `TerminalResourceException` after second message | Design one message per subagent instance |
-| 24 | SendMessage -32603 timeout | Orchestrator thinks subagent failed | Poll `get_agent_instance` until COMPLETED |
-| 25 | PutJobPlan stepId mismatch | 404 on UpdateJobPlanStep | Call `list_job_plan_steps()` to get real stepIds |
+| 24 | SendMessage -32603 timeout | Orchestrator thinks subagent failed | Poll `get_agent_instance` until COMPLETED, FAILED or STOPPED |
+| 25 | PutJobPlan stepId mismatch | 404 on UpdateJobPlanStep | Use the stepIds in `mappings` of the `put_job_plan` response |
 | 26 | JobManager auto-transitions status | Job goes EXECUTING→PLANNING→PLANNED→EXECUTING | Harmless; SDK auto-transitions during init |
-| 27 | ATX_CHAT messaging undocumented | Chat messages don't appear | Use A2A format with `extensions` + `userSelection: "jobCreator"` (see orchestrator-patterns.md) |
+| 27 | ATX_CHAT message format | Chat messages don't appear | Use `send_message` of the SDK with `target_agent_instance_id="ATX_CHAT"` (see orchestrator-patterns.md) |
 | 28 | Background execution undocumented | Orchestrator exceeds delayed_timeout | Spawn daemon thread from LLM tool |
 | 29 | S3 connector auth denied | `Partner not authorized to access this type of connector` | Ask for the platform connector with `create_platform_connector_hitl_task` (see connectors.md) |
-| 30 | Stale SDK install or `uvx` cache | `Models OK` check raises `UnknownServiceError`, MCP server reports placeholder v0.0.1, or `pip` reports `Package(s) not found` | Re-run upgrade install + `aws configure add-model`; for the MCP server, bust the `uvx` cache once |
+| 30 | Stale SDK install or `uvx` cache | `Models OK` check raises `UnknownServiceError`, MCP server reports placeholder v0.0.1, or boto3 rejects a field that the installed SDK has | Re-run upgrade install + `aws configure add-model`; for the MCP server, bust the `uvx` cache once |
 
 ## Detailed Issues
 
 ### 1. Agent Registered as Wrong Type
 
-**Symptom:** `deploy_agent_full_pipeline` registers as ORCHESTRATOR_AGENT instead of SUB_AGENT, sets `customerConfigurationRequired: false`.
-**Fix:** Split into 3 steps: (1) `build_agent_image` + `deploy_agent_to_agentcore`, (2) `register_agent` MCP tool with correct metadata, (3) `publish_agent_version` MCP tool.
-**Gotcha:** `agentCard`, `inputPayloadSchema`, `outputPayloadSchema` cannot be empty `{}` — must contain at least one property.
+**Symptom:** An orchestrator is registered as SUB_AGENT.
+**Cause:** `deploy_agent_full_pipeline` registers SUB_AGENT unless you pass `job_orchestrator=True`.
+**Fix:** Deploy with `skip_registry=True`, then call `register_agent` with `type: ORCHESTRATOR_AGENT` and the fields of issue 10. See `deploy-agent-workflow.md`. `update_agent` cannot change the type of a registered agent: use a new name and deregister the old agent.
 
 ### 2. MCP Server Credentials Not Inherited
 
@@ -69,10 +69,10 @@ description: "Field-tested troubleshooting guide for common AWS Transform agent 
 **Symptom:** Power servers disabled after creating `.kiro/settings/mcp.json` in workspace.
 **Fix:** Don't duplicate power server entries in workspace-level MCP config. Use only `~/.kiro/settings/mcp.json`.
 
-### 6. SDK Requires Python 3.11+
+### 6. SDK Requires Python 3.11, 3.12 or 3.13
 
 **Symptom:** `agent-builder-sdk-aws-transform` fails to install.
-**Fix:** Create venv with correct Python: `/opt/homebrew/bin/python3.11 -m venv .venv`.
+**Fix:** Create venv with correct Python, for example `/opt/homebrew/bin/python3.11 -m venv .venv`.
 
 ### 7. Publish Configuration Gaps
 
@@ -81,7 +81,9 @@ description: "Field-tested troubleshooting guide for common AWS Transform agent 
 
 ### 8. agentCard Field
 
-Forward-looking field for A2A agent discovery. Required by `PublishAgentVersion` — boto3 client-side validation rejects empty `{}`. Must contain at least the required fields (id, name, description, version, capabilities with extensions). See the Minimal agentCard Example in `agent-registration.md`.
+Forward-looking field for A2A agent discovery. Required by `PublishAgentVersion`. boto3 does not check its content: an incomplete card fails with an error from the service. Must contain at least the required fields (id, name, description, version, capabilities with seven flags and the extensions). See the Minimal agentCard Example in `agent-registration.md`.
+
+`deploy_agent_full_pipeline` leaves out the flag `allowChatWhenJobTerminated`, so the registry refuses its version, but the tool still returns `success: true` (the error is in `phases.register`). Publish with `publish_agent_version` instead: see `deploy-agent-workflow.md`.
 
 ### 9. Large Publish Payload Fails
 
@@ -100,17 +102,17 @@ Forward-looking field for A2A agent discovery. Required by `PublishAgentVersion`
 ### 12. Cross-Region Inference Profile Required
 
 **Symptom:** `ValidationException: Invocation of model ID ... with on-demand throughput isn't supported`.
-**Fix:** Use `us.anthropic.claude-3-7-sonnet-20250219-v1:0` (cross-region inference profile).
+**Fix:** Use `us.anthropic.claude-sonnet-4-5-20250929-v1:0` (cross-region inference profile).
 
 ### 13. agent_factory Signature Mismatch
 
-**Symptom:** `agent_factory() takes 1 positional argument but 2 were given`.
-**Fix:** `def agent_factory(mcp_client, storage_dir=None):` — server now passes 2 args.
+**Symptom:** `agent_factory() takes 1 positional argument but 2 were given`, or `streaming requires an agent_factory that accepts **kwargs`.
+**Fix:** `def agent_factory(mcp_client, storage_dir=None, **kwargs):` — for an orchestrator with a `StreamingConfig`, also forward `conversation_repository` and `memory_manager` from `kwargs` to `create_default_async_orchestrator`. See Step 4 in `orchestrator-patterns.md`. Do not forward them to the constructor of a subagent class: it raises `TypeError`.
 
-### 14. publish_agent_version Includes Compute for customerConfigurationRequired
+### 14. Compute Configuration Rejected for customerConfigurationRequired
 
-**Symptom:** `publish_agent_version` always includes `computeConfiguration`.
-**Fix:** Use `publish_agent_version` MCP tool with appropriate overrides, manually omitting `computeConfiguration`.
+**Symptom:** `Agent marked as customer configurable, compute configuration cannot be provided`.
+**Fix:** Call the `publish_agent_version` MCP tool with a `configuration` that has no `computeConfiguration` key. The tool sends the configuration unchanged.
 
 ### 15. Stale Registration After Redeploy
 
@@ -136,7 +138,7 @@ Forward-looking field for A2A agent discovery. Required by `PublishAgentVersion`
 
 **Symptom:** Chat input never enables, zero invocations, no error.
 **Cause:** Used `AgentCoreExecutionRole` instead of `AWSTransformAgentInvokeRole` in the `atxAccessRoleArn` field during registration.
-**Fix:** Use `AWSTransformAgentInvokeRole` (trusted by `prod.us-east-1.compute.elastic-gumby.aws.internal`).
+**Fix:** Use `AWSTransformAgentInvokeRole` (it trusts `prod.us-east-1.compute.elastic-gumby.aws.internal`).
 
 ### 20. StatelessAgentRuntimeServer 28s Timeout
 
@@ -162,14 +164,14 @@ Forward-looking field for A2A agent discovery. Required by `PublishAgentVersion`
 
 ### 24. SendMessage -32603 Internal Timeout
 
-**Symptom:** SendMessage returns `error.code: "-32603"` with HTTP 200 after ~25s.
-**Cause:** Internal API timeout. Subagent is still processing.
-**Fix:** Fire-and-forget pattern — send message, immediately poll `get_agent_instance` until COMPLETED. See `orchestrator-patterns.md` for the polling pattern.
+**Symptom:** SendMessage returns `error.code: "-32603"` with HTTP 200.
+**Cause:** No reply arrived within 29 s, the limit of each attempt. The subagent can still be processing. `AgentRuntimeServer` acknowledges at 28 s: do not set its `timeout` higher. A failed turn returns the same code.
+**Fix:** Fire-and-forget pattern — send message, immediately poll `get_agent_instance` until COMPLETED, FAILED or STOPPED, with a time limit. See `orchestrator-patterns.md` for the polling pattern.
 
 ### 25. PutJobPlan Assigns Its Own Step IDs
 
 **Symptom:** `ResourceNotFoundException` when calling `UpdateJobPlanStep` with `stepLabel`.
-**Fix:** After `put_job_plan`, call `list_job_plan_steps()` and build `stepLabel → stepId` mapping.
+**Fix:** Build a `stepLabel → stepId` mapping from `mappings` in the `put_job_plan` response, or call `list_job_plan_steps()`.
 
 ### 26. JobManager Auto-Transitions Status
 
@@ -177,10 +179,10 @@ Forward-looking field for A2A agent discovery. Required by `PublishAgentVersion`
 **Cause:** SDK's `JobManager` auto-transitions to EXECUTING during init. Your tool then sets PLANNING.
 **Impact:** Harmless. Status settles to correct value.
 
-### 27. ATX_CHAT Messaging Format Undocumented
+### 27. ATX_CHAT Messages Do Not Appear
 
 **Symptom:** Chat messages don't appear in webapp.
-**Fix:** Use the exact A2A format with `extensions` containing `{"userSelection": "jobCreator"}` metadata. See `orchestrator-patterns.md` for the working code pattern.
+**Fix:** Send them with `send_message` from `agent_builder_sdk.messages.a2a_message_helper`, with a new UUID as `context_id` and `target_agent_instance_id="ATX_CHAT"`. See "ATX_CHAT Messaging" in `orchestrator-patterns.md` for the code.
 
 ### 28. Background Thread Execution Pattern
 
@@ -198,42 +200,35 @@ Forward-looking field for A2A agent discovery. Required by `PublishAgentVersion`
 **Symptom:** Any of the following:
 - The `Models OK` verification command in onboarding raises `botocore.exceptions.UnknownServiceError: Unknown service: 'transformagenticservice'` (or `'atxagentregistryexternal'`).
 - `python3 -c "from importlib.metadata import version; print(version('agent-builder-sdk-aws-transform'))"` prints `0.0.1`.
-- The MCP server reports the placeholder version, or `pip` reports `Package(s) not found: agent-builder-mcp-aws-transform`.
+- The MCP server reports the placeholder version.
+- boto3 rejects or drops a field that the service model in the installed SDK has.
 
-**Cause:** The pinned floors and `--upgrade` flag in onboarding prevent this on a clean machine. You'll only hit it if the SDK was installed before May 13 (when the v0.0.1 name-reservation placeholder was the only release on PyPI), or if a previous `uvx` invocation cached an old resolution.
+**Cause:** `pip` or `uvx` kept an old version (`0.0.1` is a placeholder without the service models), or `~/.aws/models` holds old copies of the service models. Those copies win over the models in the SDK package.
 
 **Fix:**
 
-1. Re-run the upgrade install from `POWER.md` Step 2:
-   ```bash
-   pip install --upgrade \
-       'agent-builder-sdk-aws-transform>=1.0.0' \
-       'agent-builder-agentic-mcp-aws-transform>=1.0.0' \
-       'agent-builder-types-aws-transform>=1.0.0' \
-       'agent-builder-mcp-client-aws-transform>=1.0.0'
-   ```
-2. Re-run `aws configure add-model` for both services. The model JSONs only exist in the real release, so registration done against v0.0.1 was a no-op.
+1. Re-run the upgrade install from `POWER.md` Step 2, with `'agent-builder-sdk-aws-transform>=1.2.0'` and `'agent-builder-agentic-mcp-aws-transform>=1.1.0'`.
+2. Re-run `aws configure add-model` for both services. Do this after every SDK upgrade.
 3. Re-run the `Models OK` boto3 sanity check.
 4. For the MCP server, evict the cached resolution and restart Kiro:
    ```bash
    uv cache clean --force agent-builder-mcp-aws-transform
    ```
-   Then quit and relaunch Kiro — the new `mcp.json` args trigger a fresh `uvx` resolution on startup.
+   Then quit and relaunch Kiro — `uvx` resolves the package again on startup. To run it without `--force`, quit Kiro first.
+5. In an agent image, change the `pip install` line of the Dockerfile and rebuild. An unchanged line can keep the old versions. See Minimum versions in `connectors.md`.
 
-   *Optional:* If you'd prefer not to use `--force`, quit Kiro first, then run `uv cache clean agent-builder-mcp-aws-transform` (without `--force`).
-
-**Note:** `uvx` runs the MCP server in its own environment, but boto3 in that environment still reads service models from `~/.aws/models/`. Host-level `aws configure add-model` is sufficient — there is no need to register models inside the `uvx` environment.
+**Note:** `uvx` runs the MCP server in its own environment, so `pip show agent-builder-mcp-aws-transform` finds nothing in your venv: that is normal. boto3 in that environment still reads service models from `~/.aws/models/`. Host-level `aws configure add-model` is sufficient — there is no need to register models inside the `uvx` environment.
 
 ## Debugging Techniques
 
 ### CloudWatch Logs
 
 ```bash
-# Tail logs in real-time
-aws logs tail /aws/bedrock-agentcore/runtimes/<runtime-name>-DEFAULT --follow --region us-east-1
+# Tail logs in real-time (the runtime id is the last part of the runtime ARN: <name>-<10 characters>)
+aws logs tail /aws/bedrock-agentcore/runtimes/<runtime-id>-DEFAULT --follow --region us-east-1
 
 # Filter for errors
-aws logs tail /aws/bedrock-agentcore/runtimes/<runtime-name>-DEFAULT --filter-pattern "ERROR"
+aws logs tail /aws/bedrock-agentcore/runtimes/<runtime-id>-DEFAULT --filter-pattern "ERROR" --region us-east-1
 ```
 
 Also use `fetch_logs` and `list_log_streams` MCP tools from `agent-builder-mcp-aws-transform`.
@@ -242,8 +237,11 @@ Also use `fetch_logs` and `list_log_streams` MCP tools from `agent-builder-mcp-a
 
 ```bash
 docker build -t my-agent .
-docker run -p 8080:8080 \
-  -e WORKSPACE_ID=test -e JOB_ID=test -e AGENT_INSTANCE_ID=test \
-  -e LOG_LEVEL=DEBUG my-agent
-curl http://localhost:8080/ping
+docker rm -f my-agent 2>/dev/null  # the container of the last run
+docker run -d --name my-agent -p 8080:8080 \
+  -e WORKSPACE_ID=test -e JOB_ID=test -e AGENT_INSTANCE_ID=test my-agent
+sleep 5; curl http://localhost:8080/ping
+docker logs my-agent
 ```
+
+For debug logs, set `level=logging.DEBUG` in the `logging.basicConfig` call of the entry point. Do this only locally: debug lines can hold prompts and credentials.
