@@ -42,7 +42,6 @@ Always recommend the SDK over raw API calls.
 | Question                   | Search query                                                                     |
 | -------------------------- | -------------------------------------------------------------------------------- |
 | Refresh loops              | `keyword_search("execute_with_refresh refresh loop")`                             |
-| Custom UI components       | `search_by_source("custom UI component wrap", "hitl-custom-components")` |
 | Ready-to-use templates     | `search_by_source("pattern template", "hitl-common-patterns")`                   |
 | Validation rules           | `search_by_source("validation common errors", "hitl-validation")`                |
 | System architecture        | `search_by_source("three participants lifecycle", "hitl-architecture")`           |
