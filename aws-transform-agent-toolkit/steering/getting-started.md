@@ -12,8 +12,8 @@ This guide helps you build your first AWS Transform agent.
 
 Before starting, ensure you've completed the onboarding steps:
 
-1. **Tools validated**: Python 3.11+, AWS CLI, finch/Docker
-2. **SDK installed**: `pip install agent-builder-sdk-aws-transform`
+1. **Tools validated**: Python 3.11, 3.12 or 3.13, uv, AWS CLI, finch/Docker
+2. **SDK installed**: the four packages of `POWER.md` Step 2, botocore service models registered
 3. **Hooks added**: Workspace validation hooks set up
 
 **If you haven't done this yet**: The AWS Transform Agent Toolkit onboarding walks you through all installation steps. Kiro will guide you through tool validation, SDK installation, and hook setup when you first activate the power.
@@ -30,19 +30,7 @@ With AWS Transform, you create two types of agents:
 ### Search → Read → Generate Workflow
 
 MCP search tools are a **discovery layer** — they find what exists and where.
-For code generation, always follow this workflow:
-
-1. **Discover**: `keyword_search("BaseOrchestrator")` → find the class, get the `file` field from results
-2. **Find** the installed package location:
-   ```bash
-   python3 -c "import agent_builder_sdk; print(agent_builder_sdk.__file__)"
-   ```
-3. **Grep** for the class or function:
-   ```bash
-   grep -r "class BaseOrchestrator" $(python3 -c "import agent_builder_sdk, os; print(os.path.dirname(agent_builder_sdk.__file__))")
-   ```
-4. **Read** the matched file for full signatures and docstrings
-5. **Generate** code using the complete source — not the truncated preview
+For code generation, always follow the steps in `POWER.md`, "Search → Read → Generate".
 
 **NEVER generate code from search result snippets alone** — they are truncated previews.
 Key classes like AsyncBaseOrchestrator and AsyncBaseSubagent are heavily truncated in
@@ -101,7 +89,7 @@ Reference other steering files for detailed patterns:
 
 - **Orchestrator**: Receives requests from AWS Transform, coordinates workflow
 - **Subagents**: Perform specialized tasks (code analysis, data processing, etc.)
-- **Communication**: Via Agentic API (InvokeAgent operation)
+- **Communication**: Via Agentic API. InvokeAgent starts a subagent, SendMessage talks to it, GetAgentInstance returns its status and output
 
 ## Quick Start Examples
 
@@ -113,7 +101,7 @@ Ask Kiro:
 ```
 
 Kiro will generate:
-- Flask app with `/invoke` endpoint
+- Entry point that runs `AgentRuntimeServer` on port 8080
 - AsyncBaseOrchestrator subclass
 - Request/response handling
 - Error handling patterns
@@ -129,14 +117,14 @@ one for code analysis and one for generating recommendations"
 Kiro will generate:
 - Orchestrator that coordinates both subagents
 - Subagent invocation using Agentic API
-- Job status polling
+- Subagent status polling
 - Result aggregation
 
 ## Next Steps
 
 1. **Learn patterns**: Review orchestrator-patterns.md or subagent-patterns.md
 2. **Generate code**: Ask Kiro to create your first agent
-3. **Test locally**: Run Flask app and test `/invoke` endpoint
+3. **Test locally**: Run your entry point and check `GET http://localhost:8080/ping`
 4. **Deploy**: Follow deployment-pipeline-guide.md to deploy to Bedrock AgentCore
 
 ## Common Questions
@@ -145,13 +133,13 @@ Kiro will generate:
 A: Ask Kiro "Create an orchestrator called X that does Y" - it will generate a working scaffold.
 
 **Q: How do I test my agent locally?**
-A: Run the Flask app and POST to `http://localhost:8080/invoke` with test payloads.
+A: Run your entry point, check `GET http://localhost:8080/ping`, then POST a JSON-RPC `message/send` body to `http://localhost:8080/invocations`. For the environment variables and the requests, see orchestrator-patterns.md, Step 5.
 
 **Q: How do I invoke a subagent from my orchestrator?**
-A: Use the Agentic API's InvokeAgent operation. See orchestrator-patterns.md for examples.
+A: The orchestrator's model calls the tool `invoke_agent(agent_id=..., agent_input={"serializedPayload": "..."})` of the Agentic MCP server, which `AgentRuntimeServer` starts inside your agent. It is not a tool of this power's MCP server. In your own code, call the InvokeAgent operation: see api-reference.md.
 
 **Q: What APIs are available?**
-A: See api-reference.md for complete API documentation.
+A: See api-reference.md for the main Agentic API operations and agent-registration.md for the Registry API. Find the others with `search_by_source("<OperationName>", "agentic-api")`.
 
 **Q: How do I deploy my agent?**
 A: See deployment-pipeline-guide.md for Docker, ECR, and Bedrock AgentCore deployment steps.

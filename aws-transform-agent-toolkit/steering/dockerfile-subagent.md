@@ -1,8 +1,8 @@
 # Subagent Dockerfile Template
 
-**MANDATORY** — use this Dockerfile verbatim when scaffolding a subagent. Do NOT generate a Dockerfile from scratch. A minimal Dockerfile will fail on first invocation with two separate bugs:
+**MANDATORY** — use this Dockerfile verbatim when scaffolding a subagent. Do NOT generate a Dockerfile from scratch. A minimal Dockerfile will fail on first invocation: without the service models in the container, the tools of the Agentic MCP server fail with `Unknown service: 'transformagenticservice'`; without the MCP server shim, agent setup fails with `FileNotFoundError`.
 
-Adapt the `COPY` source lines and the `ENTRYPOINT` to match your source layout. Everything else must remain as-is.
+Adapt the `COPY` source lines and the `ENTRYPOINT` to match your source layout. When you upgrade the SDK in your virtual environment, set the same version in the `pip install` line: with an unchanged line, the build can keep the old one. Everything else must remain as-is.
 
 **Note on the base image**: `public.ecr.aws/docker/library/python` is the AWS-operated public mirror of Docker Hub's official Python image — equivalent bits, no AWS account required to pull.
 
@@ -18,10 +18,10 @@ RUN apt-get update && \
 
 # Install AWS Transform SDK from PyPI
 RUN pip install --no-cache-dir \
-    agent-builder-sdk-aws-transform \
-    agent-builder-agentic-mcp-aws-transform \
-    agent-builder-types-aws-transform \
-    agent-builder-mcp-client-aws-transform
+    'agent-builder-sdk-aws-transform>=1.2.0' \
+    'agent-builder-agentic-mcp-aws-transform>=1.1.0' \
+    'agent-builder-types-aws-transform>=1.0.0' \
+    'agent-builder-mcp-client-aws-transform>=1.0.0'
 
 # Register botocore service models (REQUIRED for Agentic API and Agent Registry API)
 RUN pip install --no-cache-dir awscli && \

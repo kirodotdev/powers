@@ -1,7 +1,7 @@
 ---
 inclusion: auto
 name: streaming
-description: "Concurrent streaming for AWS Transform orchestrators and subagents: on by default for scaffolded agents, an SDK-level switch (StreamingConfig, the AG-UI/A2A stream, the subagent relay tools)"
+description: "Concurrent streaming for AWS Transform orchestrators and subagents: on by default for scaffolded orchestrators, an SDK-level switch (StreamingConfig, the AG-UI/A2A stream, the subagent relay tools)"
 ---
 
 # Streaming
@@ -11,9 +11,9 @@ final answer is persisted and delivered. With **streaming** the agent's turn is 
 stream of events (reasoning, tool calls, text) while it runs, and several users of the same
 orchestrator can have their turns run concurrently.
 
-At the SDK level streaming is off until you pass a `StreamingConfig`; this power scaffolds new agents
-with it on (below). It stays a switch: you can turn it off for a simple request/response agent, and
-then nothing in this file applies and the agent behaves exactly as a buffered agent.
+At the SDK level streaming is off until you pass a `StreamingConfig`; this power scaffolds new
+orchestrators with it on and new subagents without it. It stays a switch: you can turn it off for a
+simple request/response agent, and then nothing in this file applies.
 
 ## When to turn it off
 
@@ -26,8 +26,8 @@ agree.
 ## Enabling it
 
 Pass a `StreamingConfig` to `AgentRuntimeServer`. With no `StreamingConfig` the server does not
-stream, and a `message/stream` request returns HTTP 404 / JSON-RPC `-32601`, as before streaming
-existed.
+stream: a `message/stream` request returns JSON-RPC error `-32601` on `/invocations`, the route that
+Bedrock AgentCore calls, and HTTP 404 on the REST route `/message/stream`.
 
 ```python
 from agent_builder_sdk.server.agent_runtime_server import AgentRuntimeServer
@@ -41,20 +41,20 @@ server = AgentRuntimeServer(
 server.start()
 ```
 
-A scaffolded agent enables streaming in its own entry point (the `StreamingConfig()` above), so the
-Dockerfile `ENTRYPOINT` needs no change — do not add a `--concurrent-streaming` flag there. That
-flag exists only on the SDK's sample `simple_cli_agent_core.py` (which also takes
-`--emit-reasoning/--no-emit-reasoning` and `--emit-tool-calls/--no-emit-tool-calls`); it applies
-only if your `ENTRYPOINT` runs that sample module directly instead of your own entry point.
+A scaffolded orchestrator enables streaming in its own entry point (the `StreamingConfig()` above),
+so the Dockerfile `ENTRYPOINT` needs no change — do not add a `--concurrent-streaming` flag there.
+That flag exists only on the SDK's samples `simple_cli_agent_core.py` and `simple_subagent_cli.py`
+(which also take `--emit-reasoning/--no-emit-reasoning` and `--emit-tool-calls/--no-emit-tool-calls`);
+it applies only if your `ENTRYPOINT` runs a sample module instead of your own entry point.
 
 **The agent card flag must match the server.** AWS Transform decides whether to stream to an agent
 from its registered agent card's `capabilities.streaming`. Set it `true` only when the server
 actually runs the streaming path (a `StreamingConfig` is passed, as above). The two must agree:
 
-- card `true` + server has `StreamingConfig` → streaming works (the scaffolding default).
-- card `false` (or absent) + no `StreamingConfig` → buffered, as before (a valid buffered-only agent).
+- card `true` + server has `StreamingConfig` → streaming works (the orchestrator scaffold).
+- card `false` (or absent) + no `StreamingConfig` → buffered (the subagent scaffold).
 - card `true` but server has **no** `StreamingConfig` → the platform streams to an agent that
-  answers `message/stream` with HTTP 404, so the turn fails. Do not ship this combination.
+  answers `message/stream` with error `-32601`, so the turn fails. Do not ship this combination.
 - card `false` but server has `StreamingConfig` → the platform never streams; users only get
   buffered answers even though the server could stream.
 
@@ -74,19 +74,10 @@ and evicted after an idle TTL.
 
 ## Requirements for your factory
 
-Your agent factory must accept and forward `conversation_repository` and `memory_manager`, so the
-pooled agents share one history and memory store. The server checks this at startup.
-
-```python
-def agent_factory(mcp_client, storage_dir, **kwargs):
-    return create_default_async_orchestrator(
-        mcp_client=mcp_client,
-        storage_dir=storage_dir,
-        system_prompt=...,
-        conversation_repository=kwargs.get("conversation_repository"),
-        memory_manager=kwargs.get("memory_manager"),
-    )
-```
+The factory of an orchestrator must take `**kwargs` and forward `conversation_repository` and
+`memory_manager`, so the pooled agents share one history and memory store. Use the factory in
+`orchestrator-patterns.md`, Step 4. The server checks only that a synchronous factory takes
+`**kwargs`; it cannot tell whether you forward the two values.
 
 ## Concurrency contract (important)
 
@@ -97,12 +88,19 @@ instead.
 
 ## Subagents
 
-A subagent can stream too, but only an async subagent is `StreamingCapable`: build it with
-`create_default_async_subagent` (the sample `simple_subagent_cli.py` does this under
-`--concurrent-streaming`). The subagent's own server must also be given a `StreamingConfig` and its
-agent card must set `capabilities.streaming: true`; otherwise the agentic API's ConverseStream
-rejects the relay with `ValidationException: Streaming is not supported for the requested agent`. An
-orchestrator reaches a streaming subagent through one of two opt-in tools, added via `custom_tools`:
+A subagent can stream too, but only an async subagent is `StreamingCapable`: extend
+`AsyncBaseSubagent`, or call `create_default_async_subagent` with
+`model="us.anthropic.claude-sonnet-4-5-20250929-v1:0"` (it ignores `model_id`). The subagent's own
+server must also be given a `StreamingConfig` and a factory that takes `**kwargs`. Its agent card
+must set `capabilities.streaming: true`; otherwise the agentic API's ConverseStream rejects the relay
+with `ValidationException: Streaming is not supported for the requested agent`.
+
+A streamed turn does not call `process_message_async`, so the override in `subagent-patterns.md` does
+not run and nothing sets COMPLETED or FAILED. Take the answer from the tools below. If anything polls
+`get_agent_instance`, set the final status elsewhere, for example in a tool of the subagent.
+
+An orchestrator reaches a streaming subagent through one of two opt-in tools, added via
+`custom_tools`:
 
 - `send_message_to_subagent_and_relay` — streams the subagent's answer to the user **as the
   orchestrator's own final answer**, and ends the orchestrator's turn. Use it when the subagent's

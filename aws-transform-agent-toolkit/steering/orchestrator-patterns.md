@@ -8,7 +8,7 @@ description: "Guidance for creating or modifying orchestrator agents"
 
 ## What is an Orchestrator Agent?
 
-An orchestrator coordinates multiple subagents to accomplish complex workflows. It creates job plans visible in the AWS Transform webapp, executes steps in background threads (no timeout ceiling), sends progress messages via ATX_CHAT, and handles ad-hoc queries during execution. Orchestrators follow a 3-phase workflow: Negotiate, Confirm, Execute.
+An orchestrator coordinates multiple subagents to accomplish complex workflows. It creates job plans visible in the AWS Transform webapp, executes steps in background threads (`delayed_timeout` does not apply to them), sends progress messages via ATX_CHAT, and handles ad-hoc queries during execution. Orchestrators follow a 3-phase workflow: Negotiate, Confirm, Execute.
 
 ## How to Build an Orchestrator
 
@@ -153,8 +153,8 @@ def main():
     args = parser.parse_args()
 
     # Create agent factory with default configuration. Streaming needs an async orchestrator and a
-    # factory that forwards conversation_repository and memory_manager, so the pooled per-user
-    # agents share one history and memory store (the server validates this at startup).
+    # factory that takes **kwargs. Forward conversation_repository and memory_manager, so the pooled
+    # per-user agents share one history and memory store (the server checks only for **kwargs).
     def agent_factory(mcp_client, storage_dir=None, **kwargs):
         return create_default_async_orchestrator(
             mcp_client=mcp_client,
@@ -173,9 +173,8 @@ def main():
         binary_location=args.binary_location,
         storage_dir=args.storage_dir,
         delayed_timeout=3600,
-        # Streaming is the default for new agents. The agent card must set
-        # capabilities.streaming: true to match (see agent-registration.md), and the
-        # factory must forward conversation_repository and memory_manager. To ship a
+        # Streaming is the default for new orchestrators. The agent card must set
+        # capabilities.streaming: true to match (see agent-registration.md). To ship a
         # buffered-only agent, drop this line AND set the card flag false — the two must agree.
         # See streaming.md for the concurrency contract this turns on.
         streaming_config=StreamingConfig(),
@@ -197,51 +196,53 @@ if __name__ == "__main__":
 
 #### Option B: Custom Agent Factory
 
-For more control, create a custom agent factory:
+For more control, use your own prompt and tools in the factory of the Option A server:
 
 ```python
-from my_custom_agent.custom_tools import analyze_infrastructure, create_migration_plan
+from agent_builder_sdk.agent_factory import create_default_async_orchestrator
+from custom_tools import analyze_infrastructure, create_migration_plan
 
 
-def agent_factory(mcp_client, storage_dir=None):
+def agent_factory(mcp_client, storage_dir=None, **kwargs):
     """Create custom orchestrator with specific tools and configuration."""
-    from agent_builder_sdk.orchestrator_strands.base_orchestrator import AsyncBaseOrchestrator
-    
-    # Create orchestrator with custom tools
-    orchestrator = AsyncBaseOrchestrator(
+    return create_default_async_orchestrator(
+        mcp_client=mcp_client,
+        storage_dir=storage_dir,
         system_prompt="You are a specialized AWS infrastructure transformation orchestrator...",
-        mcp_clients=[mcp_client] if mcp_client is not None else None,
-        region_name="us-east-1",
         model_id="us.anthropic.claude-sonnet-4-5-20250929-v1:0",
         custom_tools=[analyze_infrastructure, create_migration_plan],
+        conversation_repository=kwargs.get("conversation_repository"),
+        memory_manager=kwargs.get("memory_manager"),
     )
-    
-    return orchestrator
 ```
+
+Prefer this function to your own class (Step 1) when prompt and tools are enough: it adds the SDK's hooks for conversation history and memory. An `AsyncBaseOrchestrator` subclass has to add them itself.
 
 ### Step 5: Local Testing
 
-Set up environment variables and test your agent:
+Set up environment variables and test your agent. Use the ids and the token of a real job: at startup the server reads the agent instance status with them, and the agent does not initialize if that call fails. Without a job you can only check that the server starts and `/ping` answers.
 
 ```bash
-# Required environment variables
+# Required environment variables (plus AWS credentials that allow Bedrock calls and transform-agents:*)
 export WORKSPACE_ID=your-workspace-id
 export JOB_ID=your-job-id
 export AGENT_INSTANCE_ID=your-agent-instance-id
 export AUTHORIZATION_TOKEN=your-token
-export QT_AGENTIC_API_ENDPOINT=https://iad.prod.agenticapi.elastic-gumby.ai.aws.dev
+export STAGE=prod
 export AWS_REGION=us-east-1
 
-# Console mode: Talk directly to the agent
+# Start the local server
 python src/my_custom_agent/my_agent_cli.py \
   --storage-dir . \
   --binary-location agent-builder-agentic-mcp
 
-# Server mode: Start local server for API testing
-python src/my_custom_agent/my_agent_cli.py \
-  --storage-dir . \
-  --binary-location agent-builder-agentic-mcp \
-  --queue-storage-path .
+# In a second terminal: check the health
+curl http://localhost:8080/ping
+# /ping can answer before the agent is ready. Send a message after the log line "Agent
+# initialization completed successfully."; before it, the call fails
+curl -X POST http://localhost:8080/invocations -H 'Content-Type: application/json' -d '{"jsonrpc": "2.0",
+  "id": 1, "method": "message/send", "params": {"message": {"role": "user", "kind": "message",
+  "messageId": "1", "parts": [{"kind": "text", "text": "Hello"}]}}}'
 ```
 
 ## Project Structure
@@ -256,9 +257,8 @@ my-orchestrator/
 │   └── orchestrator_tools.py  # CUSTOMIZE: discover_subagents tool
 ├── prompts/
 │   └── orchestrator_prompt.md # CUSTOMIZE: 3-phase workflow prompt
-├── requirements.txt
-├── Dockerfile
-└── .bedrock_agentcore.yaml
+├── requirements.txt           # Your own packages; the Dockerfile installs the SDK
+└── Dockerfile
 ```
 
 ## Dockerfile (REQUIRED — do NOT scaffold from scratch)
@@ -267,23 +267,16 @@ my-orchestrator/
 
 A minimal Dockerfile will fail on first invocation with two separate bugs that are extremely hard to debug:
 
-1. **Missing botocore service models** → `Unknown service: 'transformagenticservice'` at agent init. Job stuck in STARTING.
+1. **Missing botocore service models** → `Unknown service: 'transformagenticservice'` in the tool calls of the agentic MCP server, which runs in its own process. The SDK's own client loads its packaged models, so the agent itself starts.
 2. **Missing MCP server shim** → `FileNotFoundError: '/home/amazon/AgentBuilderAgenticMCP/bin/agent-builder-agentic-mcp'`. Job stuck in STARTING.
 
-Both require a full rebuild → new runtime → new version → re-register cycle to fix. The template already handles both correctly.
+Both require a full rebuild → new runtime → new agent version cycle to fix. The template already handles both correctly.
 
 ## Architecture Decisions (must-know)
 
 ### AgentRuntimeServer with delayed_timeout=3600
 
 Orchestrators MUST use `AgentRuntimeServer` (NOT `StatelessAgentRuntimeServer`) with `delayed_timeout=3600`. The stateless server has a hard 28s asyncio timeout that kills long-running subagent coordination. `AgentRuntimeServer` has queue support built-in — it acks after 28s and continues processing in the background for up to `delayed_timeout` seconds.
-
-```python
-from agent_builder_sdk.server.agent_runtime_server import AgentRuntimeServer
-
-server = AgentRuntimeServer(agent_factory=agent_factory, delayed_timeout=3600)
-server.start()
-```
 
 > **WARNING:** Do NOT pass `queue=True` — that parameter does not exist and will crash with `TypeError: __init__() got an unexpected keyword argument 'queue'`. Queue behavior is always enabled internally.
 
@@ -306,7 +299,7 @@ MyOrchestrator(mcp_clients=[mcp_client] if mcp_client is not None else None)
 
 ### Background Execution via Daemon Thread
 
-Running the full workflow synchronously exceeds `delayed_timeout`. The solution: `execute_plan()` spawns a `threading.Thread(daemon=True)` and returns immediately. The thread executes each step, polls with no timeout ceiling (exponential backoff), updates step statuses, and sends progress via ATX_CHAT. Python's GIL makes dict reads/writes atomic — no locks needed for shared `_execution_state`.
+Running the full workflow synchronously exceeds `delayed_timeout`. The solution: `execute_plan()` spawns a `threading.Thread(daemon=True)` and returns immediately. The thread executes each step, polls with exponential backoff and its own time limit, updates step statuses, and sends progress via ATX_CHAT. Python's GIL makes dict reads/writes atomic — no locks needed for shared `_execution_state`.
 
 ```
 User Chat --> LLM (negotiate plan) --> create_job_plan --> user confirms
@@ -320,7 +313,7 @@ User Chat --> LLM (negotiate plan) --> create_job_plan --> user confirms
                                                   |  for step in plan:    |
                                                   |    invoke subagent    |
                                                   |    send message       |
-                                                  |    poll (no timeout)  |
+                                                  |    poll (time limit)  |
                                                   |    update step status |
                                                   |    send ATX_CHAT msg  |
                                                   +-----------------------+
@@ -338,11 +331,11 @@ Use `execution_groups` (list of dicts) for grouped parallel/sequential execution
 
 ### Fire-and-Forget + Polling (A2A Communication)
 
-The A2A `SendMessage` API has a ~25s internal timeout. If the subagent takes longer, the API returns error code `-32603` with HTTP 200. This is expected — the subagent is still processing. The pattern: send the message (fire-and-forget), immediately poll `get_agent_instance` until COMPLETED, then extract the response from `agentOutput.serializedPayload`.
+Each A2A `SendMessage` attempt gets 29 s. `AgentRuntimeServer` acknowledges at 28 s and keeps working, so a slow subagent returns an acknowledgement, not its answer. The pattern: send the message (fire-and-forget), immediately poll `get_agent_instance` until COMPLETED, FAILED or STOPPED, with a time limit, then extract the response from `agentOutput.serializedPayload`. Poll after an error code `-32603` too, but it can be a real fault (for example a request without its initialization context): if the status does not change, read the subagent's logs.
 
 ### stepId vs stepLabel
 
-`PutJobPlan` assigns its own step IDs. The `stepLabel` you send (e.g., `"analysis"`) is NOT the `stepId` the API uses. After calling `put_job_plan`, immediately call `list_job_plan_steps()` to get the real `stepId` values. Build a `stepLabel → stepId` mapping dict and use it for all subsequent `UpdateJobPlanStep` calls.
+`PutJobPlan` assigns its own step IDs. The `stepLabel` you send (e.g., `"analysis"`) is NOT the `stepId` the API uses. The response of `put_job_plan` has the real values in `mappings`; `list_job_plan_steps()` returns them too. Build a `stepLabel → stepId` mapping dict and use it for all subsequent `UpdateJobPlanStep` calls.
 
 ### Subagents Are Single-Use
 
@@ -350,16 +343,20 @@ Each subagent instance processes exactly one message then sets COMPLETED. Track 
 
 ### ATX_CHAT Messaging
 
-`send_chat_message` sends progress messages to the webapp chat using `agent_instance_id="ATX_CHAT"` (special target, not a real instance). The required A2A format with `extensions` and `metadata` for `userSelection: "jobCreator"` is undocumented. The working format:
+Progress messages to the webapp chat go to `ATX_CHAT` (special target, not a real instance). The SDK's `send_message` builds the A2A message:
 
 ```python
-message = {
-    "role": "agent",
-    "parts": [{"type": "TextPart", "text": progress_text}],
-    "extensions": [json.dumps({"userSelection": "jobCreator"})],
-    "metadata": {}
-}
-self.send_message(agent_instance_id="ATX_CHAT", params={"message": message})
+import asyncio
+import uuid
+
+from agent_builder_sdk.messages.a2a_message_helper import send_message
+
+
+def send_chat_message(text: str) -> None:
+    """For the background thread. In async code: await send_message(...)."""
+    asyncio.run(
+        send_message(text, context_id=str(uuid.uuid4()), target_agent_instance_id="ATX_CHAT")
+    )
 ```
 
 ### Cross-Region Inference Profile Required
@@ -371,10 +368,10 @@ Use `model_id="us.anthropic.claude-sonnet-4-5-20250929-v1:0"` — bare model IDs
 | Error | Cause | Fix |
 |-------|-------|-----|
 | `Package requires Python >=3.11` | Wrong Python in Dockerfile | Use `python:3.11-slim` base image |
-| `ModuleNotFoundError: mypy_boto3_transformagenticservice` | Missing type stubs | `pip install agent-builder-types-aws-transform` |
+| `ModuleNotFoundError: mypy_boto3_transformagenticservice` | The type stubs have another module name | Import from `agent_builder_types` (`pip install agent-builder-types-aws-transform`) |
 | `Agent.__init__() got unexpected keyword argument 'mcp_client'` | Singular `mcp_client` | Use `mcp_clients=[client]` (plural, list) |
-| `Missing required parameter: requestContext` | Using raw boto3 | Extend `AgenticApiHelper` |
-| `SendMessage returned error code=-32603` | Normal — subagent took >25s | Expected; poll `get_agent_instance` |
+| `Missing required parameter in input: "requestContext"` | Using raw boto3 | Extend `AgenticApiHelper` |
+| `SendMessage returned error code=-32603` | The attempt was cut off at 29 s, or the subagent failed | Poll `get_agent_instance`; if the status does not change, read the subagent's logs |
 | `ResourceNotFoundException` on `update_job_plan_step` | Using `stepLabel` not `stepId` | Use `stepId` from `list_job_plan_steps()` |
 | `I was not able to generate a response on time` | Missing `delayed_timeout` | Set `delayed_timeout=3600` |
 | `Distribution not found at: file:///app/...` | Deps not copied before pip | Fix Dockerfile copy order |
